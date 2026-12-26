@@ -1,0 +1,117 @@
+pdfmgr
+Check PDFs for FPDI compatibility and sync files between storage nodes.
+
+Getting started
+	php pdfmgr.php <command> [options] [arguments]
+	Copy config.example.json to config.json beside pdfmgr.php. Edit the
+	share paths and credentials, or specify an existing file with --config.
+	To inspect the example without connecting to any nodes, run
+	php pdfmgr.php nodes --config config.example.json
+
+Available commands
+	help [command]               Show general or command-specific help.
+	nodes                        Show configured nodes and selected paths.
+	status                       Show local prerequisites and cached counts.
+	helper <node>                Build the node's PHP helper locally.
+	init <node>                  Build or replace the node's SQLite index.
+	update <node>                Refresh new, changed and removed entries.
+	update --full <node>         Recalculate all file hashes.
+	sync <source> <destination>  Preview a one-way sync or apply it with -x.
+	fpdi <target>                Check every PDF page and report problems.
+	fpdi -x <target>             Convert eligible incompatible PDFs.
+
+Nodes
+	List paths without connecting to shares or FTP sites. For a computer
+	with both rootDir and networkDir, use rootDir on a matching host and
+	networkDir otherwise. Use -v to see the hostname and config file.
+
+Status
+	Show PHP dependencies, PDF tools on PATH, node count, logging and
+	cached index totals with UTC timestamps. Cached data may be stale.
+	This command does not connect to nodes or refresh their indexes.
+
+Init
+	Hash all selected files with SHA-256 and record empty directories.
+	Rebuild the index from scratch, even if one already exists.
+	Example    php pdfmgr.php init shock
+
+Update
+	Requires init first. Reuse hashes when file size and modification
+	time are unchanged. Use --full to detect edits preserving both.
+	Removed files disappear from the index only. Add -v for changed paths.
+	Example    php pdfmgr.php update --full router
+
+Index storage
+	Local and mounted SMB nodes require pdo_sqlite and write access to
+	the node's .pdfmgr/ folder and the application's cache/ folder.
+	The index is stored in .pdfmgr/index.sqlite and copied to cache/<node>.sqlite.
+	Filters apply to every file type. The .pdfmgr/ tree is always excluded.
+	FTP and FTPS nodes hash files on the server. Only index data returns
+	to the client. Each live remote command checks the HTTPS helper.
+
+Helper
+	Build a standalone PHP file under cache/helpers/<node>/ without
+	connecting to the server. The default remote workflow deploys and
+	updates the helper automatically over explicit FTPS.
+
+Remote nodes
+	See REMOTE.md and config.example.json for setup. Configure the FTP
+	login, helper URL, path, privateDir and a unique secret token.
+	Use separate folders for the helper, collection and private storage.
+	Live previews may deploy the helper. Use --cached with sync to stay
+	offline. FPDI checks and conversions remain local or mounted SMB only.
+
+Sync
+	Supply two local, mounted SMB, FTP or FTPS nodes. Reverse to sync back.
+	Live runs refresh both indexes, initializing missing ones. A preview
+	can write metadata but leaves collection files and sync history alone.
+	Review the plan before executing. A simple rename is included in
+	ordinary sync. Ambiguous names and path conflicts need manual review.
+	-x       Apply ordinary changes. Keep destination-only files and
+	         skip conflicts.
+	-f       Preview forced changes. Override hostname warnings, favor
+	         the source in conflicts and include destination-only deletions.
+	-fx      Apply forced changes. This can overwrite newer destination
+	         files and delete files missing from the source.
+	--cached Preview saved indexes, which may be stale. Cannot be used
+	         with -x or -fx.
+	Review the -f preview before using -fx. Both nodes' exclusions apply.
+	A hostname mismatch alone does not change the selected nodes.
+	After an interruption, rerun the command to resume verified partial
+	transfers. Use -v for identical paths and backup locations.
+	Between remote nodes, changed files pass through the local cache.
+	Examples    php pdfmgr.php sync shock router
+	            php pdfmgr.php sync -x shock router
+	            php pdfmgr.php sync --cached router shock
+	            php pdfmgr.php sync -f router surface9
+	            php pdfmgr.php sync -fx router surface9
+
+FPDI
+	Specify a local or mounted SMB node, directory or PDF. Direct paths
+	work without config.json. Directory scans honor configured filters.
+	The default check imports every page, writes a test PDF in memory
+	and reopens it. Use -v to list compatible files too.
+	With -x, try qpdf first, then Ghostscript if needed. Each replacement
+	must pass structural, FPDI and page-count checks. Ghostscript can
+	change appearance. Check its results before syncing separately.
+	Encrypted, damaged, signed, annotated and form PDFs are skipped
+	when detected. Review the skipped and failed counts after each run.
+	Conversion requires qpdf with JSON v2 support and PHP proc_open.
+	Examples    php pdfmgr.php fpdi shock
+	            php pdfmgr.php fpdi "C:\Music\Silent Night.pdf"
+	            php pdfmgr.php fpdi -x shock
+
+Backups
+	Before replacement or deletion, the original is copied and verified
+	under .pdfmgr/backup/<timestamp>/ in the collection root or the
+	remote node's privateDir. For a standalone directory use its root.
+	For a standalone PDF use its parent directory.
+	Backup failure leaves the original untouched. Remove old backups manually.
+
+General options
+	-v                           Show more detail.
+	-q                           Reduce console output.
+	--json                       Produce machine-readable output.
+	--config <path>              Load a different configuration file.
+	--help                       Show help for a command.
+

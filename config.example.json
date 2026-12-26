@@ -1,0 +1,74 @@
+{
+	"version": 1,
+	"logging": {
+		"enabled": true,
+		"retentionDays": 30
+	},
+	"caseSensitive": false,
+	"followLinks": false,
+	"include": [],
+	"ignore": [
+		".git/",
+		"*.tmp",
+		".mscbackup/",
+		"~$*",
+		".DS_Store",
+		"combined/",
+		"archive/",
+		"work/"
+	],
+	"nodes": {
+		"shock": {
+			"type": "local",
+			"hostname": "shock",
+			"rootDir": "C:/data/music/choir",
+			"networkDir": "//shock/choir"
+		},
+		"surface9": {
+			"type": "local",
+			"hostname": "surface9",
+			"rootDir": "C:/data/music/choir",
+			"networkDir": "//surface9/choir"
+		},
+		"router": {
+			"type": "local",
+			"rootDir": "Z:/Music/choir"
+		},
+		"web": {
+			"type": "ftps",
+			"rootDir": "public_html/data/music",
+			"host": "ftp.example.com",
+			"port": 21,
+			"username": "example",
+			"password": "",
+			"verify_certificate": true,
+			"verify_remote_contents": true,
+			"timeout": 60,
+			"helper": {
+				"url": "https://example.com/pdfmgr-web.php",
+				"path": "public_html/pdfmgr-web.php",
+				"privateDir": "pdfmgr-private/web",
+				"token": "",
+				"autoDeploy": true
+			}
+		},
+		"testFile": {
+			"type": "local",
+			"rootDir": "C:/data/tmp/music"
+		},
+		"testWeb": {
+			"type": "ftps",
+			"rootDir": "test.example.com/music",
+			"host": "ftp.example.com",
+			"username": "example",
+			"password": "",
+			"helper": {
+				"url": "https://test.example.com/pdfmgr-test.php",
+				"path": "test.example.com/pdfmgr-test.php",
+				"privateDir": "pdfmgr-private/testWeb",
+				"token": "",
+				"autoDeploy": true
+			}
+		}
+	}
+}
