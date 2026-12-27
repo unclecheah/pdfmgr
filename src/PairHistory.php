@@ -9,21 +9,33 @@ use RuntimeException;
 final class PairHistory
 {
 	private readonly string $pair;
+	private readonly string $generation;
 	private readonly string $local;
 	private array $peers = [];
 	private array $remote = [];
 
 	public function __construct(SyncNode $a, SyncNode $b, string $cache)
 	{
-		$names = [$a->name, $b->name];
-		sort($names, SORT_STRING);
-		$this->pair = implode('|', $names);
-		$this->local = "$cache/history/" . hash('sha256', $this->pair) . '.sqlite';
+		// Sort by node so both directions select the same history, even when both roots moved.
+		$roots = [$a->name => $a->generation, $b->name => $b->generation];
+		ksort($roots, SORT_STRING);
+		$this->pair = implode('|', array_keys($roots));
+		// Keep Windows paths short enough for SQLite staging files.
+		$this->generation = array_filter($roots) ? substr(hash('sha256', implode('|', $roots)), 0, 24) : '';
+		$key = $this->pair . ($this->generation === '' ? '' : '|' . $this->generation);
+		$this->local = "$cache/history/" . hash('sha256', $key) . '.sqlite';
 		foreach ([[$a, $b], [$b, $a]] as [$node, $peer]) {
 			if ($node->remote) {
 				$this->remote[] = [$node->remote->helper, $peer->name];
 			} elseif ($node->root !== null) {
-				$this->peers[] = "$node->root/.pdfmgr/history/$peer->name.sqlite";
+				$folder = "$node->root/.pdfmgr/history";
+				if ($this->generation !== '') {
+					if (file_exists($folder)) {
+						IndexStore::directory($folder);
+					}
+					$folder .= '/' . $this->generation;
+				}
+				$this->peers[] = "$folder/$peer->name.sqlite";
 			}
 		}
 	}
@@ -35,7 +47,7 @@ final class PairHistory
 		}
 		$copies = [];
 		foreach ($this->remote as [$helper, $peer]) {
-			$response = $helper->request('history', compact('peer'));
+			$response = $helper->request('history', ['peer' => $peer, 'generation' => $this->generation]);
 			if ($response === []) {
 				continue;
 			}
@@ -107,13 +119,17 @@ final class PairHistory
 				'files' => count($files), 'directories' => 0, 'bytes' => array_sum(array_column($files, 'size')),
 			], $files);
 			foreach ($this->peers as $path) {
+			if ($this->generation !== '') {
+				IndexStore::directory(dirname($path, 2));
+			}
 				IndexStore::directory(dirname($path));
 				IndexStore::checkFile($path);
 				$staged[$path] = $path . $suffix;
 				IndexStore::copySnapshot($temp, $staged[$path]);
 			}
 			foreach ($this->remote as [$helper, $peer]) {
-				$helper->request('history', ['peer' => $peer, 'data' => base64_encode(file_get_contents($temp)),
+				$helper->request('history', ['peer' => $peer, 'generation' => $this->generation,
+					'data' => base64_encode(file_get_contents($temp)),
 					'digest' => hash_file('sha256', $temp)]);
 			}
 			foreach ($staged as $path => $stage) {

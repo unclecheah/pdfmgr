@@ -15,6 +15,7 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import tempfile
@@ -319,6 +320,102 @@ def exercise(app, folder, account, password, events, ports):
 	lease.write_text(json.dumps({"id": secrets.token_hex(24), "expires": time.time() + 60}))
 	check("lease" in run("update", "web", fail=True)["error"], "busy remote node refuses a second session")
 	lease.unlink()
+	# Reproduce the previous single-digest format and an offline peer with a valid old baseline.
+	meta = private / ".pdfmgr"
+	identity = meta / "identity"
+	identity.write_bytes(json.loads(identity.read_text())["owner"].encode())
+	with contextlib.closing(sqlite3.connect(meta / "index.sqlite")) as db:
+		db.executescript("""
+			ALTER TABLE metadata RENAME TO newer;
+			CREATE TABLE metadata AS SELECT node, generated_at, files, directories, bytes FROM newer;
+			DROP TABLE newer;
+		""")
+	old_identity = identity.read_bytes()
+	old_history = (meta / "history/pc.sqlite").read_bytes()
+	peer_history = local / ".pdfmgr/history/web.sqlite"
+	assert old_history == peer_history.read_bytes()
+	old_index = (meta / "index.sqlite").read_bytes()
+	old_cache = (private / "cache/web.sqlite").read_bytes()
+	old_backups = {file: file.read_bytes() for file in (meta / "backup").rglob("*") if file.is_file()}
+	incoming = private / "incoming"
+	(incoming / "previous.part").write_bytes(b"old partial")
+	moved = account / "www/moved"
+	moved.mkdir()
+	nodes["web"]["rootDir"] = "www/moved"
+	check("init web" in run("update", "--full", "web", fail=True)["error"], "full update cannot adopt changed root")
+	check("init web" in run("sync", "-fx", "pc", "web", fail=True)["error"] and not list(moved.iterdir()),
+		"forced sync cannot rebind a remote collection")
+	events.clear()
+	check("init web" in run("sync", "--cached", "web", "pc", fail=True)["error"] and not events,
+		"offline preview rejects known stale root without connecting")
+	lease.write_text(json.dumps({"id": secrets.token_hex(24), "expires": time.time() + 60}))
+	check("lease" in run("init", "web", fail=True)["error"] and identity.read_bytes() == old_identity,
+		"root reset honors another session's lease")
+	lease.unlink()
+	nodes["other"]["helper"]["privateDir"] = "private/web"
+	check("does not belong" in run("init", "other", fail=True)["error"] and identity.read_bytes() == old_identity,
+		"init cannot take over a different node's legacy private folder")
+	nodes["other"]["helper"]["privateDir"] = "private/other"
+	# A blocked archive entry fails after the old index and histories have moved.
+	incoming.rename(private / "saved")
+	incoming.write_bytes(b"unrelated file")
+	run("init", "web", fail=True)
+	check(identity.read_bytes() == old_identity and (meta / "index.sqlite").read_bytes() == old_index
+		and (meta / "history/pc.sqlite").read_bytes() == old_history and (private / "cache/web.sqlite").read_bytes() == old_cache
+		and incoming.read_bytes() == b"unrelated file" and not (meta / "reset").exists(), "failed archive rolls back old metadata")
+	incoming.unlink()
+	(private / "saved").rename(incoming)
+	# Simulate loss of the PHP process after publishing the index but before committing its identity.
+	interrupted = "20261201-000000-0123456789abcdef"
+	staged = meta / "archive" / interrupted
+	staged.mkdir()
+	(staged / "next").write_bytes(b"pending identity")
+	(staged / "identity").write_bytes(old_identity)
+	(meta / "reset").write_text(json.dumps({"node": "web", "id": interrupted, "missing": []}))
+	(meta / "history").rename(staged / "history")
+	(meta / "index.sqlite").rename(staged / "index.sqlite")
+	(meta / "index.sqlite").write_bytes(b"uncommitted")
+	check("init web" in run("update", "web", fail=True)["error"] and (meta / "index.sqlite").read_bytes() == old_index
+		and (meta / "history/pc.sqlite").read_bytes() == old_history and not (meta / "reset").exists(),
+		"next request recovers an interrupted reset before checking the old identity")
+	for i in range(9):
+		with (moved / f"part-{i}").open("wb") as file:
+			file.truncate(8 * 1024 * 1024)
+	events.clear()
+	reset = run("init", "web")
+	archive = account / reset["archive"]
+	check(events.count(("request", "scan", True)) >= 2 and reset["files"] == reset["hashed"] == 9
+		and reset["reused"] == 0 and "history reset" in reset["warning"], "explicit init completes multi-request root change and warns")
+	check((archive / "identity").read_bytes() == old_identity and (archive / "index.sqlite").read_bytes() == old_index
+		and (archive / "history/pc.sqlite").read_bytes() == old_history and (archive / "cache.sqlite").read_bytes() == old_cache
+		and (archive / "incoming/previous.part").read_bytes() == b"old partial", "previous remote identity, index, cache, history and partial preserved")
+	check(old_backups and all(p.read_bytes() == data for p, data in old_backups.items())
+		and (web / "renamed.bin").read_bytes() == updated and peer_history.read_bytes() == old_history,
+		"reset leaves backups, old collection and peer metadata untouched")
+	def fresh(report):
+		return any(a["path"] == "renamed.bin" and a["action"] == "copy" for a in report["actions"])
+	events.clear()
+	check(fresh(run("sync", "--cached", "pc", "web")) and not events, "previous cached history cannot reappear after reset")
+	for file in moved.glob("part-*"):
+		file.unlink()
+	check(fresh(run("sync", "pc", "web")) and fresh(run("sync", "other", "web")),
+		"local and remote peers ignore their old histories")
+	run("sync", "-x", "pc", "web")
+	check((moved / "renamed.bin").read_bytes() == updated and peer_history.read_bytes() == old_history,
+		"new baseline coexists with peer's old history")
+	(moved / "renamed.bin").unlink()
+	same = run("init", "web")
+	check("archive" not in same and same["generation"] == reset["generation"]
+		and run("sync", "pc", "web")["counts"]["conflict"] == 1
+		and run("sync", "--cached", "pc", "web")["counts"]["conflict"] == 1,
+		"same-root init preserves new live and offline conflict history")
+	check(run("sync", "web", "pc")["counts"]["keep"] == 1, "reverse direction uses the same new baseline")
+	run("sync", "-x", "web", "other")
+	check(run("sync", "other", "web")["counts"]["same"] > 0, "two remote peers share a new history after a reset")
+	nodes["web"]["rootDir"] = "www/web"
+	second = run("init", "web")
+	check(second["generation"] != reset["generation"] and (archive / "identity").read_bytes() == old_identity,
+		"return to an earlier root establishes another fresh history and retains archives")
 	nodes["web"]["helper"]["privateDir"] = "www/public-private"
 	check("private storage" in run("update", "web", fail=True)["error"] and not (account / "www/public-private").exists(), "refuse private data inside document root")
 

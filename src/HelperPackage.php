@@ -47,7 +47,7 @@ final class HelperPackage
 		];
 		$code = "<?php\n// pdfmgr managed helper\ndeclare(strict_types=1);\n";
 		foreach (['PathFilter', 'CollectionScanner', 'IndexBuilder', 'IndexDatabase', 'IndexStore', 'ScanCheckpoint',
-			'SyncPath', 'BackupStore', 'LocalFiles', 'HelperService'] as $class) {
+			'SyncPath', 'BackupStore', 'LocalFiles', 'RemoteCollection', 'HelperService'] as $class) {
 			$source = @file_get_contents(__DIR__ . "/$class.php");
 			if (!$source || !str_starts_with($source, '<?php')) {
 				throw new RuntimeException("Cannot package $class.");

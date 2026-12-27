@@ -42,6 +42,7 @@ This is the living map of the PHP CLI. It records agreed behavior, where the cod
 | [src/HelperClient.php](src/HelperClient.php) | Authenticated HTTPS requests and helper version checks | Active |
 | [src/FtpClient.php](src/FtpClient.php) | Binary FTP/explicit FTPS transfers and FTPS-only helper deployment | Active |
 | [src/HelperService.php](src/HelperService.php) | Server-side node lease, indexing, history and guarded file operations | Active |
+| [src/RemoteCollection.php](src/RemoteCollection.php) | Remote ownership checks, changed-root archive and rollback | Active |
 | [src/ScanCheckpoint.php](src/ScanCheckpoint.php) | Resume hashing across HTTPS requests without publishing an incomplete index | Active |
 | [src/LocalFiles.php](src/LocalFiles.php) | Shared file checks, replacement, rename, backup and deletion on either host | Active |
 | [src/RemoteNode.php](src/RemoteNode.php) | Remote sessions, server-side index refresh and validated local cache | Active |
@@ -125,7 +126,7 @@ For local and SMB nodes, `<root>` is the collection. For remote nodes, `<root>` 
 | `<root>/incoming/<key>.part` | Partial upload on a remote destination |
 | `<root>/.pdfmgr/backup/<timestamp>/` | Preserved originals, using relative paths |
 | `<app>/cache/<node>.sqlite` | Local copy of a node's index |
-| `<app>/cache/history/<key>.sqlite` | Offline copy of pair history keyed by sorted node names |
+| `<app>/cache/history/<key>.sqlite` | Offline copy of pair history keyed by sorted node names and any root changes |
 | `<app>/cache/helpers/<node>/` | Optional local helper build for manual installation |
 | `<app>/cache/relay-<key>/` | Temporary files for transfers between remote nodes |
 | `<app>/logs/` | Persistent logs, enabled by default with configurable 30-day retention |
@@ -155,7 +156,7 @@ Patterns without an internal slash match a name at any depth. A trailing slash s
 ### How an index is published
 
 1. Hold an exclusive lock on `.pdfmgr/index.lock` for the scan. For updates, copy the previous index to local scratch space and verify its SHA-256 before opening it.
-2. Enumerate the tree and stream file contents as needed. Build the replacement SQLite database locally in a transaction. SQLite schema version 1 has a `metadata` row with the node, UTC time and totals, plus `entries(path, type, size, mtime, sha256)`. Paths are relative with forward slashes. Directory hashes are null.
+2. Enumerate the tree and stream file contents as needed. Build the replacement SQLite database locally in a transaction. SQLite schema version 1 has a `metadata` row with the node, UTC time, totals and optional `generation` and `remote_root` fields, plus `entries(path, type, size, mtime, sha256)`. Earlier snapshots without those optional fields remain readable. Paths are relative with forward slashes. Directory hashes are null.
 3. Copy the closed database to a temporary file beside the node index. Verify the copy and rename it into place, then rename the local snapshot into the cache. Scan failures leave the last published index in place. If the final cache rename fails after publishing the node, rerun `update` to refresh the cache.
 
 ### Verification
@@ -256,7 +257,7 @@ Configure each remote node as described in [REMOTE.md](REMOTE.md). The client re
 
 ### Remote verification
 
-All 48 Stage 5 checks and 175 earlier checks passed on Windows. Run `python tests/stage5.py` after installing the optional test dependencies in [REMOTE.md](REMOTE.md). The tests use disposable loopback servers and local folders for network paths. They cover automatic deployment and updates, certificate and token failures, private storage, lock contention, interrupted transfers, remote backups, offline comparisons and transfers in both directions across storage types. A 72 MiB scan used multiple HTTPS requests. An incremental update hashed 5,000 new files without downloading collection data.
+All 65 Stage 5 checks and 175 earlier checks passed on Windows. Run `python tests/stage5.py` after installing the optional test dependencies in [REMOTE.md](REMOTE.md). The tests use disposable loopback servers and local folders for network paths. They cover automatic deployment and updates, certificate and token failures, private storage, lock contention, interrupted transfers, remote backups, offline comparisons and transfers in both directions across storage types. A 72 MiB scan used multiple HTTPS requests. An incremental update hashed 5,000 new files without downloading collection data.
 
 ## Implementation stages
 
@@ -296,6 +297,16 @@ A file created on `testWeb` downloaded intact to `testFile`. Independent edits t
 Ordinary sync kept destination-only entries in both directions. After reviewing each forced preview, the test deleted one local file, two remote files and the empty remote test folder. Each deleted file's backup matched its original bytes. The disposable folder is gone on both nodes. Test backups, history and indexes remain in their configured metadata locations. Local execution reports and baseline snapshots are under `cache/pdfmgr-step7-458d2e83f8dc98/`.
 
 Final full rehashes matched all 62 original local entries and all 8 original remote entries by path, type, size and file SHA-256. Both unrestricted previews returned the step 5 counts. Only the disposable test content was synchronized. The original collections still differ.
+
+## Remote collection root changes
+
+When a remote node moves, keep its name and `helper.privateDir`, change `rootDir` and run `php pdfmgr.php init web` for the node named `web`. Preview with `php pdfmgr.php sync shock web` before applying changes. Live `update` and `sync` stop on a root mismatch. Only an explicit `init` lease permits a full scan against the new root. A legacy identity stores a digest only, so the helper checks the old index's node name before accepting a changed root.
+
+After the full scan and staging verification, the helper archives the previous identity, index, history, server cache and incoming partials under `<privateDir>/.pdfmgr/archive/<timestamp-id>/`. Backups stay in place. The new identity is published last. A reset journal supports recovery under the server lock if publication is interrupted.
+
+Each changed root gets a fresh history identifier. The two nodes' identifiers, sorted by node name, select the same history in both directions. Once a root has changed, histories use `.pdfmgr/history/<generation-key>/<peer>.sqlite` and a separate cache key. Old peer copies remain available without affecting the new baseline. Unchanged roots retain their existing history. See [REMOTE.md](REMOTE.md) for the procedure.
+
+Verification covered legacy identity and SQLite migration, wrong-node and busy-lease refusals, rollback after a failed archive, recovery on the next request after an interrupted publication, multi-request hashing, offline previews, local and remote peers, and moving back to an earlier root. All 240 checks passed on isolated fixtures. No production command was run during this change.
 
 ## Open decisions and checks
 

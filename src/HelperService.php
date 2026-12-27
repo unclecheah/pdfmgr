@@ -76,22 +76,18 @@ final class HelperService
 	{
 		// A short file lock serializes requests. The renewable lease spans HTTP and FTP operations.
 		$lock = $this->store->lock();
-		$identity = $this->metadata . '/identity';
-		$owner = hash('sha256', $this->config['name'] . "\0" . $this->root);
-		IndexStore::checkFile($identity);
-		if (is_file($identity) ? file_get_contents($identity) !== $owner : file_put_contents($identity, $owner) !== strlen($owner)) {
-			throw new RuntimeException('Use a dedicated private directory for each node and collection.');
-		}
 		$lease = $this->metadata . '/lease';
 		$checkpoint = $this->metadata . '/scan.json';
+		IndexStore::checkFile($lease);
+		IndexStore::checkFile($checkpoint);
 		$state = is_file($lease) ? json_decode(file_get_contents($lease), true) : null;
 		$active = ($state['expires'] ?? 0) > time();
 		if ($action === 'acquire') {
 			if ($active && $state['id'] !== $id) {
 				throw new RuntimeException('Another command holds this node lease. Retry after it finishes or expires.');
 			}
-			$state = ['id' => $id, 'batch' => date('Ymd-His') . '-' . substr($id, 0, 12)];
-			@unlink($checkpoint);
+			$state = ['id' => $id, 'batch' => date('Ymd-His') . '-' . substr($id, 0, 12),
+				'init' => ($args['init'] ?? false) === true, 'root' => $this->root];
 		} elseif (!$active || $state['id'] !== $id) {
 			throw new RuntimeException('Node lease expired. Retry the command.');
 		}
@@ -102,6 +98,14 @@ final class HelperService
 			}
 			return [];
 		}
+		if (($state['root'] ?? null) !== $this->root) {
+			throw new RuntimeException('Collection root changed during the operation. Retry the command.');
+		}
+		$init = $state['init'] && ($action === 'acquire' || ($action === 'scan' && $args['init'] === true));
+		$collection = new RemoteCollection($this->storage, $this->config['name'], $this->root, $init);
+		if ($action === 'acquire') {
+			@unlink($checkpoint);
+		}
 		$state['expires'] = time() + $this->config['leaseSeconds'];
 		$data = json_encode($state, JSON_THROW_ON_ERROR);
 		if (@file_put_contents($lease, $data, LOCK_EX) !== strlen($data)) {
@@ -111,7 +115,7 @@ final class HelperService
 			return ['root' => str_replace(DIRECTORY_SEPARATOR, '/', $this->root)];
 		}
 		if ($action === 'scan') {
-			return $this->scan($args, $checkpoint);
+			return $this->scan($args, $checkpoint, $collection);
 		}
 		if ($action === 'history') {
 			return $this->history($args);
@@ -170,7 +174,7 @@ final class HelperService
 		return $result;
 	}
 
-	private function scan(array $args, string $checkpoint): array
+	private function scan(array $args, string $checkpoint, RemoteCollection $collection): array
 	{
 		$options = $this->config['filters'];
 		$filter = new PathFilter($options, $this->config['nodeFilters']);
@@ -178,13 +182,18 @@ final class HelperService
 		$builder = new IndexBuilder($scanner, new ScanCheckpoint($checkpoint, $args['resume']));
 		try {
 			[$summary, $entries] = $this->store->refreshLocked($builder, $args['init'], $args['full'],
-				$args['verbose'], null, array_fill_keys($args['invalidate'], true));
+				$args['verbose'], null, array_fill_keys($args['invalidate'], true), $collection);
 		} catch (ScanPending) {
 			return ['pending' => true];
 		}
 		@unlink($checkpoint);
 		unset($summary['cache']);
 		$summary['index'] = $this->config['private'] . '/.pdfmgr/index.sqlite';
+		if ($collection->changed) {
+			$summary['archive'] = $this->config['private'] . '/.pdfmgr/archive/' . $collection->generation;
+			$summary['warning'] = 'Collection root changed. Previous metadata archived at ' . $summary['archive']
+				. '. Sync history reset for this node. Preview before executing.';
+		}
 		return ['summary' => $summary, 'entries' => $entries];
 	}
 
@@ -195,6 +204,16 @@ final class HelperService
 			throw new RuntimeException('Invalid peer.');
 		}
 		$folder = $this->metadata . '/history';
+		$generation = $args['generation'] ?? '';
+		if ($generation !== '') {
+			if (!preg_match('/^[a-f0-9]{24}$/D', $generation)) {
+				throw new RuntimeException('Invalid history generation.');
+			}
+			if (isset($args['data']) || file_exists($folder)) {
+				IndexStore::directory($folder);
+			}
+			$folder .= '/' . $generation;
+		}
 		$file = "$folder/$peer.sqlite";
 		if (isset($args['data']) || file_exists($folder)) {
 			IndexStore::directory($folder);
@@ -203,7 +222,7 @@ final class HelperService
 		if (!isset($args['data'])) {
 			return is_file($file) ? ['data' => base64_encode(file_get_contents($file)), 'digest' => hash_file('sha256', $file)] : [];
 		}
-		$temp = $file . '.' . bin2hex(random_bytes(10)) . '.tmp';
+		$temp = $folder . '/.' . bin2hex(random_bytes(10)) . '.tmp';
 		try {
 			$bytes = base64_decode($args['data'], true);
 			if (!$bytes || hash('sha256', $bytes) !== $args['digest'] || file_put_contents($temp, $bytes) !== strlen($bytes)) {

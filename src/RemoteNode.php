@@ -30,10 +30,10 @@ final class RemoteNode
 		$this->helper = new HelperClient($settings, $package, $this->ftp);
 	}
 
-	public function acquire(): void
+	public function acquire(bool $init = false): void
 	{
 		IndexStore::directory($this->cache);
-		$this->serverRoot = $this->helper->connect();
+		$this->serverRoot = $this->helper->connect($init);
 		$this->connected = true;
 	}
 
@@ -70,7 +70,7 @@ final class RemoteNode
 		$path = "$this->cache/$this->name.sqlite";
 		$temp = $path . '.' . bin2hex(random_bytes(8)) . '.tmp';
 		try {
-			IndexDatabase::write($temp, $stats, $entries);
+			IndexDatabase::write($temp, $stats + ['remote_root' => $this->rootDir], $entries);
 			$snapshot = IndexDatabase::entries($temp, $this->name);
 			IndexStore::checkFile($path);
 			if (!@rename($temp, $path)) {

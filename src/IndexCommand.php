@@ -20,10 +20,10 @@ final class IndexCommand
 		if ($node['type'] !== 'local') {
 			$remote = new RemoteNode($name, $node, $config->filters, $this->app . '/cache');
 			$verbose = isset($args->flags['-v']);
-			$remote->acquire();
+			$remote->acquire($args->command === 'init');
 			try {
 				[$stats] = $remote->scan($args->command === 'init', isset($args->flags['--full']), $verbose);
-				return $this->format($stats, $verbose);
+				return $this->format($stats, $verbose, $stats['warning'] ?? null);
 			} finally {
 				$remote->release();
 			}

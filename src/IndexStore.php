@@ -47,7 +47,7 @@ final class IndexStore
 
 	/** Return the summary and the exact snapshot just published. Null selects init for a new node. */
 	public function refreshLocked(IndexBuilder $builder, ?bool $init, bool $full = false, bool $verbose = false,
-		?callable $progress = null, array $invalidate = []): array
+		?callable $progress = null, array $invalidate = [], ?RemoteCollection $collection = null): array
 	{
 		$init ??= !is_file($this->index);
 		if (!$init && !is_file($this->index)) {
@@ -72,8 +72,14 @@ final class IndexStore
 				}
 			}
 			[$summary, $entries] = $builder->build($this->node, array_diff_key($previous, $invalidate), $init || $full, $verbose, $progress);
+			if ($collection && $collection->generation !== '') {
+				$summary['generation'] = $collection->generation;
+			}
 			IndexDatabase::write($local, $summary, $entries);
 			self::copySnapshot($local, $staged);
+			if ($collection?->changed) {
+				$collection->archive();
+			}
 			// Same-directory renames keep partial files out of both published locations.
 			if (!@rename($staged, $this->index)) {
 				throw new RuntimeException("Cannot publish the index for $this->node. Check permissions and open files.");
@@ -81,12 +87,18 @@ final class IndexStore
 			if (!@rename($local, $this->cache)) {
 				throw new RuntimeException("Node index updated, but the cache is stale. Retry update $this->node.");
 			}
+			if ($collection?->changed) {
+				$collection->commit();
+			}
 			return [$summary + ['index' => $this->index, 'cache' => $this->cache], $entries];
 		} finally {
 			foreach ([$local, $local . '-journal', $staged] as $file) {
 				if (is_file($file)) {
 					@unlink($file);
 				}
+			}
+			if ($collection?->changed) {
+				$collection->recover();
 			}
 		}
 	}

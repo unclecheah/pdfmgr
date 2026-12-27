@@ -12,6 +12,8 @@ final class SyncNode
 	public readonly ?string $root;
 	public readonly ?string $warning;
 	public readonly ?RemoteNode $remote;
+	public string $generation = '';
+	private readonly ?string $remoteRoot;
 	private readonly IndexStore $store;
 	private readonly IndexBuilder $builder;
 
@@ -25,6 +27,7 @@ final class SyncNode
 		}
 		$this->remote = !$cached && $node['type'] !== 'local'
 			? new RemoteNode($name, $node, $config->filters, $cache) : null;
+		$this->remoteRoot = $node['type'] !== 'local' ? $node['rootDir'] : null;
 		$this->filter = new PathFilter($config->filters, $node);
 		$resolved = $resolver->resolve($name, $node);
 		$this->warning = $resolved['warning'] ?? null;
@@ -53,14 +56,21 @@ final class SyncNode
 	public function snapshot(array $invalidate = []): array
 	{
 		if ($this->remote) {
-			return $this->remote->scan(null, invalidate: $invalidate)[1];
+			[$summary, $entries] = $this->remote->scan(null, invalidate: $invalidate);
+			$this->generation = $summary['generation'] ?? '';
+			return $entries;
 		}
 		if ($this->root === null) {
 			$path = "$this->cache/$this->name.sqlite";
 			if (!is_file($path)) {
 				throw new RuntimeException("No cached index for $this->name. Run a live preview first.");
 			}
-			return IndexDatabase::entries($path, $this->name);
+			$entries = IndexDatabase::entries($path, $this->name, $summary);
+			if (isset($summary['remote_root']) && $summary['remote_root'] !== $this->remoteRoot) {
+				throw new RuntimeException("Cached root changed. Run php pdfmgr.php init $this->name.");
+			}
+			$this->generation = $summary['generation'] ?? '';
+			return $entries;
 		}
 		[, $entries] = $this->store->refreshLocked($this->builder, null, invalidate: $invalidate);
 		return array_column($entries, null, 'path');

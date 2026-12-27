@@ -84,7 +84,21 @@ Both nodes must be dedicated test collections for these examples. A live preview
 
 Remote scans hash on the server. The CLI receives metadata and builds its local SQLite cache. Server requests checkpoint hashing after about 64 MiB or eight seconds of work. Transfers use FTP or FTPS, verify prefixes before resuming and verify the whole file before publication. Between two remote nodes, only selected changes pass through the CLI machine. Allow space in the local cache for the largest changed file.
 
-If a transfer stops, rerun the command. A lost connection can leave a lease active for up to five minutes or three times the configured timeout, whichever is longer. If the two history copies disagree, inspect them before continuing. A node's private storage is tied to its identifier and server directory. Choose a new private folder when changing the collection root.
+If a transfer stops, rerun the command. A lost connection can leave a lease active for up to five minutes or three times the configured timeout, whichever is longer. If the two history copies disagree, inspect them before continuing.
+
+## Changing the collection root
+
+For a new root on the same remote node, change `rootDir` and keep the node name and `helper.privateDir` unchanged. Confirm that the selected folder exists and has the intended layout. Use the updated CLI on each computer. With automatic deployment disabled, rebuild and install the helper first.
+
+```powershell
+php pdfmgr.php nodes -v
+php pdfmgr.php init web
+php pdfmgr.php sync shock web
+```
+
+Only explicit `init` can adopt a changed root. Live `update` and `sync` stop until it succeeds. The helper fully hashes the new collection, then archives the prior identity, SQLite index, server cache, history and any incoming partials under `helper.privateDir/.pdfmgr/archive/<timestamp-id>/`. The command reports the actual path. Backups remain in `.pdfmgr/backup/`. The helper leaves both collections untouched.
+
+The next sync with each peer uses first-sync rules. Old peer histories remain on disk and are ignored. Run a live preview on other computers to refresh their offline caches. Review the proposed paths and timestamps before using `-x`. Repeating `init` on an unchanged root preserves the current sync history. Never share a private directory between node names.
 
 ## Integration tests
 

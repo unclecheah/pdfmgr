@@ -16,7 +16,7 @@ final class HelperClient
 		$this->http = curl_init();
 	}
 
-	public function connect(): string
+	public function connect(bool $init = false): string
 	{
 		$reply = $this->request('hello', [], true);
 		if ($reply && ($reply['name'] ?? null) !== $this->package->name) {
@@ -32,7 +32,7 @@ final class HelperClient
 				throw new RuntimeException('Helper version mismatch after deployment. Check PHP opcache and the URL.');
 			}
 		}
-		return $this->request('acquire')['root'];
+		return $this->request('acquire', ['init' => $init])['root'];
 	}
 
 	public function request(string $action, array $args = [], bool $initial = false): array

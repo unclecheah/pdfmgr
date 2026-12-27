@@ -33,7 +33,13 @@ Status
 Init
 	Hash all selected files with SHA-256 and record empty directories.
 	Rebuild the index from scratch, even if one already exists.
+	After changing a remote rootDir, keep the same helper.privateDir
+	and run init again. The helper archives the old metadata and starts
+	fresh sync history for that node. Existing backups stay in place.
+	With an unchanged root, init keeps the existing sync history.
+	Review a live sync preview before applying any changes.
 	Example    php pdfmgr.php init shock
+	           php pdfmgr.php init web
 
 Update
 	Requires init first. Reuse hashes when file size and modification
