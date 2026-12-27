@@ -8,14 +8,15 @@ final class PdfFixtures
 	{
 		$catalog = match ($feature) {
 			'form' => '/AcroForm << /Fields [] >>',
+			'signed-form' => '/AcroForm << /Fields [8 0 R] >>',
 			'signature' => '/Perms << /DocMDP 8 0 R >>',
 			default => '',
 		};
-		$annotations = $feature === 'annotation' ? '/Annots [8 0 R]' : '';
+		$annotations = in_array($feature, ['annotation', 'annotated-fallback'], true) ? '/Annots [8 0 R]' : '';
 		$first = '0.1 0.3 0.7 rg 15 25 90 145 re f';
 		$second = '0.2 0.6 0.3 rg 20 15 160 85 re f';
 		$filter = '';
-		if ($feature === 'fallback') {
+		if (in_array($feature, ['fallback', 'annotated-fallback'], true)) {
 			// The bundled FPDI cannot decode RunLengthDecode in a multi-stream page.
 			$second = chr(strlen($second) - 1) . $second . chr(128);
 			$filter = '/Filter /RunLengthDecode';
@@ -29,8 +30,12 @@ final class PdfFixtures
 			"<< /Length 1 >>\nstream\n \nendstream",
 			'<< /Length ' . strlen($second) . " $filter >>\nstream\n$second\nendstream",
 		];
-		if ($feature === 'annotation') {
+		if ($annotations !== '') {
 			$objects[] = '<< /Type /Annot /Subtype /Text /Rect [5 5 10 10] /Contents (Comment) >>';
+		}
+		if ($feature === 'signed-form') {
+			$objects[] = '<< /FT /Sig /T (Signature) /V 9 0 R >>';
+			$objects[] = '<< /Type /Sig /ByteRange [0 1 2 3] /Contents <00> >>';
 		}
 		if ($feature === 'signature') {
 			$objects[] = '<< /Type /Sig /ByteRange [0 1 2 3] /Contents <00> >>';
@@ -38,11 +43,20 @@ final class PdfFixtures
 		$data = "%PDF-1.5\n%\xE2\xE3\xCF\xD3\n";
 		$size = count($objects) + 1;
 		$xref = "xref\n0 $size\n0000000000 65535 f \n";
+		$binary = pack('CNn', 0, 0, 65535);
 		foreach ($objects as $i => $object) {
+			$binary .= pack('CNn', 1, strlen($data), 0);
 			$xref .= sprintf("%010d 00000 n \n", strlen($data));
 			$data .= ($i + 1) . " 0 obj\n$object\nendobj\n";
 		}
 		$offset = strlen($data);
+		if ($feature === 'missing-xref-entry') {
+			// The stream lists all objects except itself, as seen in a recoverable score.
+			$data .= "$size 0 obj\n<< /Type /XRef /Size " . ($size + 1) . " /Index [0 $size] /W [1 4 2] /Root 1 0 R /Length "
+				. strlen($binary) . " >>\nstream\n$binary\nendstream\nendobj\nstartxref\n$offset\n%%EOF\n";
+			file_put_contents($path, $data);
+			return;
+		}
 		file_put_contents($path, $data . $xref . "trailer\n<< /Size $size /Root 1 0 R >>\nstartxref\n$offset\n%%EOF\n");
 	}
 

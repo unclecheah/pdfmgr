@@ -25,6 +25,7 @@ This is the living map of the PHP CLI. It records agreed behavior, where the cod
 | [src/IndexStore.php](src/IndexStore.php) | Index locking, staging, verification and cache publication | Active |
 | [src/FpdiProbe.php](src/FpdiProbe.php) | Import every page, check for lost content and reopen the generated test PDF | Active |
 | [src/PdfTools.php](src/PdfTools.php) | Inspect PDF objects with qpdf and run converters in a temporary directory | Active |
+| [src/PdfInspection.php](src/PdfInspection.php) | Classify qpdf diagnostics, detect protected files and count form and annotation markers | Active |
 | [src/PdfTarget.php](src/PdfTarget.php) | Resolve nodes and direct paths, apply filters and choose the backup root | Active |
 | [src/PdfCommand.php](src/PdfCommand.php) | Batch progress, per-file results and summary | Active |
 | [src/PdfProcessor.php](src/PdfProcessor.php) | Classify sources, verify conversions and publish eligible replacements | Active |
@@ -101,7 +102,7 @@ Run commands with `php pdfmgr.php`. Index and sync commands support local, mount
 | `sync -x <source> <destination>` | Apply ordinary changes, preserving destination-only files and skipping conflicts |
 | `sync -f <source> <destination>` | Preview source-wins replacements and destination-only deletions |
 | `sync -fx <source> <destination>` | Apply the forced plan, including backed-up overwrites and deletions |
-| `fpdi <target>` | Test a local or SMB node, directory or PDF and report results |
+| `fpdi <target>` | Test a local or SMB node, directory or PDF. List failed imports and processing errors. Use `-v` for compatible files |
 | `fpdi -x <target>` | Attempt conversion of incompatible PDFs and replace only verified results after backup |
 
 Common options include `-v` for verbose output, `-q` for quiet output, `--json` for machine-readable output, `--config <path>` for alternate settings and `--help` for command help. Live previews may deploy or update a helper, refresh indexes and write logs. They leave collection files unchanged.
@@ -234,15 +235,20 @@ php pdfmgr.php fpdi -x shock
 Direct paths work without `config.json`. An explicitly supplied `--config` must exist. Node and directory scans honor filters, including patterns relative to the containing configured node. An individual file is an explicit selection. The `.pdfmgr/` tree is excluded in every mode. The command does not require an index or update it automatically.
 
 1. Import each page into a matching FPDF page, serialize the test document and reopen it with FPDI. If FPDI substitutes an empty stream, check whether the original page content failed to decode. The generated test PDF is discarded.
-2. For incompatible PDFs, inspect a temporary copy with qpdf JSON v2 and check the original structure. Skip detected encryption, signatures, annotations, interactive forms, damaged files and inconsistent page counts. A preview without qpdf still reports FPDI errors. Conversion requires qpdf and PHP `proc_open`.
-3. With `-x`, try disabling object streams with qpdf while preserving stream data. If needed, try Ghostscript's PDF 1.4 writer on the original copy. Each external process has a 120-second timeout.
-4. Require a clean qpdf check and repeat the complete FPDI test on each candidate. Its page count must equal the original count. Publish the first passing converter output through the shared backup store.
+2. Count every passing file as compatible, including files with forms, signatures and annotations. These features may be absent from the combined PDF. A preview uses FPDI alone. FPDI's `COMPRESSED_XREF` error is displayed as `Unsupported PDF compression` in the console and JSON. Other failures keep their own reason.
+3. With `-x`, inspect incompatible originals using qpdf JSON v2 and `--check` on a temporary copy. Skip detected encryption, digital signatures, signature fields or permissions, inconsistent page counts, unrecognized warnings and structural errors. Conversion requires qpdf and PHP `proc_open`.
+4. Try qpdf with `--object-streams=disable --stream-data=preserve`. For compressed cross-references only, allow unsigned forms, annotations and recognized warnings about a missing cross-reference self-entry or linearization hints. Every warning must be recognized. Those inputs can only use qpdf. Ghostscript's PDF 1.4 writer remains a fallback for clean noninteractive sources. Each external process has a 120-second timeout.
+5. Require clean qpdf output inspection and structural validation, matching page counts and matching counts of form, field, widget, XFA and annotation markers. Repeat the complete FPDI test on the candidate. The shared backup store verifies the original before replacing it. If verification fails, leave the original untouched.
 
 Use `-v` to list compatible files too. JSON includes per-file paths, statuses, reasons where relevant, page counts when known and the converter and backup location for each replacement. Incompatibilities and skips are findings. Individual runtime failures set exit code 1 after processing the other files. Review skips and failures before using the collection.
 
 ### PDF verification
 
-The Stage 3 suite needs qpdf and Ghostscript on PATH. All 37 Stage 3 checks passed alongside 78 earlier checks. Fixtures exercise portrait and landscape pages, compressed objects, unsupported second-page content, Unicode names, simulated signature markers, forms, annotations, encryption, damaged input, changed originals and backup failures.
+The Stage 3 suite needs qpdf and Ghostscript on PATH. All 65 Stage 3 checks passed. Fixtures exercise portrait and landscape pages, compressed objects, missing cross-reference entries, mixed warnings, unsupported second-page content, Unicode names, signature fields, forms, annotations, encryption, damaged input, changed originals and backup failures. Each dynamic feature is tested on both importable and incompatible files.
+
+A read-only `fpdi shock` check found 2,897 compatible PDFs out of 2,950. This includes 27 files previously flagged for forms or signatures and 16 with annotations. All 53 failed imports reported unsupported compression, with 52 under `music/archive/` and one under `music/scores/`. The local report is `cache/fpdi-shock-findings.txt`.
+
+On temporary copies, `fpdi -x` converted all 53 with qpdf, including 14 previously skipped for form markers and five for structural warnings. All 53 backups matched the original SHA-256 hashes. A second run found 53 compatible files and made no changes. FPDI combined all 141 pages into one document and reopened it with the same page count. Poppler rendered each page identically at 72 dpi before and after conversion. The live originals retained their original hashes. No sync was run.
 
 Separate Poppler render checks at 72 dpi matched the reference pixels exactly for qpdf. Ghostscript preserved the test shapes and dimensions with a maximum RGB channel difference of 1 out of 255. The CLI checks structure and importability. Review Ghostscript results visually before distribution.
 
@@ -257,7 +263,7 @@ Configure each remote node as described in [REMOTE.md](REMOTE.md). The client re
 
 ### Remote verification
 
-All 65 Stage 5 checks and 175 earlier checks passed on Windows. Run `python tests/stage5.py` after installing the optional test dependencies in [REMOTE.md](REMOTE.md). The tests use disposable loopback servers and local folders for network paths. They cover automatic deployment and updates, certificate and token failures, private storage, lock contention, interrupted transfers, remote backups, offline comparisons and transfers in both directions across storage types. A 72 MiB scan used multiple HTTPS requests. An incremental update hashed 5,000 new files without downloading collection data.
+All 67 Stage 5 checks and 175 earlier checks passed on Windows. Run `python tests/stage5.py` after installing the optional test dependencies in [REMOTE.md](REMOTE.md). The tests use disposable loopback servers and local folders for network paths. They cover automatic deployment and updates, certificate and token failures, private storage, lock contention, interrupted transfers, remote backups, offline comparisons and transfers in both directions across storage types. A 72 MiB scan used multiple HTTPS requests. An incremental update hashed 5,000 new files without downloading collection data.
 
 ## Implementation stages
 
@@ -307,6 +313,27 @@ After the full scan and staging verification, the helper archives the previous i
 Each changed root gets a fresh history identifier. The two nodes' identifiers, sorted by node name, select the same history in both directions. Once a root has changed, histories use `.pdfmgr/history/<generation-key>/<peer>.sqlite` and a separate cache key. Old peer copies remain available without affecting the new baseline. Unchanged roots retain their existing history. See [REMOTE.md](REMOTE.md) for the procedure.
 
 Verification covered legacy identity and SQLite migration, wrong-node and busy-lease refusals, rollback after a failed archive, recovery on the next request after an interrupted publication, multi-request hashing, offline previews, local and remote peers, and moving back to an earlier root. All 240 checks passed on isolated fixtures. No production command was run during this change.
+
+## Production web rebuild and preview
+
+Confirmed that `shock` resolves to `C:/data/music/choir` and `web` to `choir.unclecheah.com/data`. After an earlier initialization lease expired naturally, `init web` finished at 2026-12-27 08:12:28 UTC. The server hashed all 2,464 files in the selection (2,936,593,626 bytes), counted 8 directories and reused zero hashes. It archived the previous metadata at `pdfmgr-private/web/.pdfmgr/archive/20261227-081223-498d6f3ec329a2ae` and reset history for the changed root.
+
+The live `sync shock web` preview refreshed both indexes at 08:13 UTC. It proposed no uploads, replacements, renames, directory operations or deletions. No sync was executed. Local reports are in `cache/preview-shock-web.html` (searchable) and `cache/preview-shock-web.json`.
+
+| Preview result | Files | Directories |
+| --- | ---: | ---: |
+| Matching | 2,194 | 7 |
+| Keep on web only under `ppt/` | 269 | 1 |
+| Conflict, newer on web | 1 | 0 |
+| Excluded from the comparison by web filters | 1,306 | 4 |
+
+The conflict is `music/scores/Hymns/Have yourself a merry little xmas.txt`. The files have different SHA-256 hashes. The copy on `shock` is 1,043 bytes (2019-12-12 UTC) and the copy on `web` is 1,006 bytes (2026-12-18 UTC). Ordinary sync would skip it. The excluded local files are under `music/archive/` (1,077) and `music/musescore/` (229).
+
+## First sync after a remote root change
+
+The first execution on a local peer without `.pdfmgr/history/` failed while preparing its nested history directory, before collection changes. The regression test starts with an empty local peer and a remote root that has already changed.
+
+[PairHistory.php](src/PairHistory.php) now creates and validates the parent directory before the generation subdirectory, both during preflight and when saving. Previews leave missing peer history directories untouched. The isolated test reproduced the error before the fix and confirmed matching history files afterward. All 242 checks passed. No live sync was run for this fix.
 
 ## Open decisions and checks
 

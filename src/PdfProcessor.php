@@ -20,16 +20,16 @@ final class PdfProcessor
 			}
 			$test = FpdiProbe::test($file);
 			if (!isset($test['error'])) {
-				if ($test['risk']) {
-					return ['status' => 'skipped', 'pages' => $test['pages'], 'reason' => $test['risk']];
-				}
 				return ['status' => 'compatible', 'pages' => $test['pages']];
 			}
-			$problem = ['status' => 'incompatible', 'pages' => $test['pages'], 'reason' => $test['error']];
+			// Importability is determined by FPDI alone. Rewriting an original needs extra safeguards.
+			if (!$execute) {
+				return ['status' => 'incompatible', 'pages' => $test['pages'], 'reason' => $test['error']];
+			}
+			if (!empty($test['encrypted'])) {
+				return ['status' => 'skipped', 'pages' => $test['pages'], 'reason' => $test['error']];
+			}
 			if (!$this->tools->hasInspector()) {
-				if (!$execute) {
-					return $problem;
-				}
 				throw new RuntimeException('Conversion requires qpdf and PHP proc_open to check the original.');
 			}
 
@@ -38,30 +38,35 @@ final class PdfProcessor
 				throw new RuntimeException('Cannot create a temporary PDF directory.');
 			}
 			$dir = $work;
-			if (!@copy($file, "$dir/source.pdf") || ($execute && @hash_file('sha256', "$dir/source.pdf") !== $hash)) {
+			if (!@copy($file, "$dir/source.pdf") || @hash_file('sha256', "$dir/source.pdf") !== $hash) {
 				throw new RuntimeException('Cannot get a stable copy of the source PDF.');
 			}
-			$info = $this->tools->inspect($dir);
-			if ($info['risk'] || !$this->tools->valid($dir, 'source.pdf')) {
+			$normalize = $test['compression'] ?? false;
+			$info = $this->tools->inspect($dir, normalize: $normalize);
+			if ($info['risk']) {
 				return ['status' => 'skipped', 'pages' => $info['pages'] ?? null,
-					'reason' => $info['risk'] ?? 'Source failed the qpdf integrity check.'];
+					'reason' => $test['error'] . ' Conversion skipped: ' . $info['risk']];
 			}
 			$pages = $info['pages'];
 			if ($test['pages'] !== null && $pages !== $test['pages']) {
-				return ['status' => 'skipped', 'pages' => $pages, 'reason' => 'Page counts disagree on the original.'];
-			}
-			if (!$execute) {
-				$problem['pages'] = $pages;
-				return $problem;
+				return ['status' => 'skipped', 'pages' => $pages,
+					'reason' => $test['error'] . ' Conversion skipped: page counts disagree on the original.'];
 			}
 
+			$interactive = array_sum($info['features']) > 0;
+			if ($interactive && !$normalize) {
+				return ['status' => 'skipped', 'pages' => $pages,
+					'reason' => $test['error'] . ' Conversion skipped: form fields or annotations could be lost.'];
+			}
+			// Never route interactive or warning-bearing inputs through a page renderer.
+			$tools = $interactive || $info['warnings'] ? ['qpdf'] : ['qpdf', 'ghostscript'];
 			$failures = [];
-			foreach (['qpdf', 'ghostscript'] as $tool) {
+			foreach ($tools as $tool) {
 				try {
-					$candidate = $this->tools->convert($dir, $tool);
+					$candidate = $this->tools->convert($dir, $tool, $info, $normalize);
 					$check = FpdiProbe::test($candidate);
-					if (isset($check['error']) || $check['risk'] || $check['pages'] !== $pages) {
-						throw new RuntimeException($check['error'] ?? 'Candidate has unsafe features or a different page count.');
+					if (isset($check['error']) || $check['pages'] !== $pages) {
+						throw new RuntimeException($check['error'] ?? 'Candidate has a different page count.');
 					}
 				} catch (RuntimeException $error) {
 					$failures[] = "$tool: " . $error->getMessage();

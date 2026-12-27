@@ -101,10 +101,21 @@ final class PairHistory
 
 	public function prepare(): void
 	{
-		foreach ([$this->local, ...$this->peers] as $path) {
-			IndexStore::directory(dirname($path));
-			IndexStore::checkFile($path);
+		IndexStore::directory(dirname($this->local));
+		IndexStore::checkFile($this->local);
+		foreach ($this->peers as $path) {
+			$this->preparePeer($path);
 		}
+	}
+
+	private function preparePeer(string $path): void
+	{
+		// A new peer may have no history directory yet. Validate each level before descending.
+		if ($this->generation !== '') {
+			IndexStore::directory(dirname($path, 2));
+		}
+		IndexStore::directory(dirname($path));
+		IndexStore::checkFile($path);
 	}
 
 	public function save(array $files): void
@@ -119,11 +130,7 @@ final class PairHistory
 				'files' => count($files), 'directories' => 0, 'bytes' => array_sum(array_column($files, 'size')),
 			], $files);
 			foreach ($this->peers as $path) {
-			if ($this->generation !== '') {
-				IndexStore::directory(dirname($path, 2));
-			}
-				IndexStore::directory(dirname($path));
-				IndexStore::checkFile($path);
+				$this->preparePeer($path);
 				$staged[$path] = $path . $suffix;
 				IndexStore::copySnapshot($temp, $staged[$path]);
 			}

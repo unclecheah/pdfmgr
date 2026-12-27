@@ -8,7 +8,6 @@ use RuntimeException;
 use setasign\Fpdi\Fpdi;
 use setasign\Fpdi\PdfParser\CrossReference\CrossReferenceException;
 use setasign\Fpdi\PdfParser\StreamReader;
-use setasign\Fpdi\PdfParser\Type\PdfType;
 use Throwable;
 
 final class FpdiProbe extends Fpdi
@@ -31,18 +30,11 @@ final class FpdiProbe extends Fpdi
 				throw new RuntimeException('No importable pages.');
 			}
 			$reader = $pdf->getPdfReader($pdf->currentReaderId);
-			$catalog = $reader->getParser()->getCatalog()->value;
-			$risk = isset($catalog['Perms']) ? 'signature permissions' : (isset($catalog['AcroForm']) ? 'interactive form or signature' : null);
 			for ($page = 1; $page <= $count; $page++) {
-				$source = $reader->getPage($page);
-				$annotations = $source->getAttribute('Annots');
-				if ($annotations && !empty(PdfType::resolve($annotations, $reader->getParser())->value)) {
-					$risk ??= 'page annotations';
-				}
 				$id = $pdf->importPage($page);
 				// FPDI can swallow a decoder exception and substitute a zero-length stream.
 				$stream = $pdf->importedPages[$id]['stream'];
-				if ($stream->value->value['Length']->value == 0 && $source->getContentStream() !== '') {
+				if ($stream->value->value['Length']->value == 0 && $reader->getPage($page)->getContentStream() !== '') {
 					throw new RuntimeException('FPDI dropped the page contents.');
 				}
 				$size = $pdf->getTemplateSize($id);
@@ -59,10 +51,13 @@ final class FpdiProbe extends Fpdi
 				throw new RuntimeException('Generated PDF has a different page count.');
 			}
 			$proof->cleanUp(true);
-			return ['pages' => $count, 'risk' => $risk];
+			return ['pages' => $count];
 		} catch (Throwable $error) {
+			if ($error instanceof CrossReferenceException && $error->getCode() === CrossReferenceException::COMPRESSED_XREF) {
+				return ['pages' => $count, 'error' => 'Unsupported PDF compression', 'compression' => true];
+			}
 			if ($error instanceof CrossReferenceException && $error->getCode() === CrossReferenceException::ENCRYPTED) {
-				return ['pages' => $count, 'risk' => 'Encrypted or password-protected PDF.'];
+				return ['pages' => $count, 'error' => 'Encrypted or password-protected PDF.', 'encrypted' => true];
 			}
 			return ['pages' => $count, 'error' => ($page ? "Page $page: " : '') . $error->getMessage()];
 		} finally {

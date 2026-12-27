@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 use PdfMgr\BackupStore;
+use PdfMgr\PdfInspection;
 use PdfMgr\PdfProcessor;
 use PdfMgr\PdfTools;
 
@@ -10,7 +11,7 @@ require __DIR__ . '/PdfFixtures.php';
 $root = dirname(__DIR__);
 require "$root/fpdf/fpdf.php";
 require "$root/fpdi/src/autoload.php";
-foreach (['BackupStore', 'CollectionScanner', 'FpdiProbe', 'PdfProcessor', 'PdfTools', 'Status'] as $class) {
+foreach (['BackupStore', 'CollectionScanner', 'FpdiProbe', 'PdfInspection', 'PdfProcessor', 'PdfTools', 'Status'] as $class) {
 	require "$root/src/$class.php";
 }
 
@@ -73,8 +74,22 @@ try {
 	}
 	$preview = report($app, 'local');
 	$byName = array_column($preview['files'], null, 'path');
-	check($preview['total'] === 11 && $preview['compatible'] === 1 && $preview['incompatible'] === 2, 'node filtering and counts');
-	check($preview['skipped'] === 8 && !$preview['failed'], 'skip encrypted, damaged and interactive sources');
+	check($preview['total'] === 11 && $preview['compatible'] === 4 && $preview['incompatible'] === 7, 'node filtering and counts');
+	check(!$preview['skipped'] && !$preview['failed'], 'preview classifies every readable source by FPDI import');
+	foreach (['form', 'signature', 'annotation'] as $type) {
+		check($byName["$type.pdf"]['status'] === 'compatible' && $byName["$type-streams.pdf"]['status'] === 'incompatible',
+			"only actual import failures flagged for $type PDFs");
+	}
+	check($byName['encrypted.pdf']['status'] === 'incompatible' && $byName['corrupt.pdf']['status'] === 'incompatible',
+		'encrypted and malformed imports reported as incompatible');
+	check($byName['乐谱/曲目 & (1).PDF']['reason'] === 'Unsupported PDF compression'
+		&& str_contains($byName['encrypted.pdf']['reason'], 'Encrypted'), 'short compression message is specific to compressed cross-references');
+	[$code, $out] = cli($app, 'fpdi', 'local');
+	check(!$code && substr_count($out, 'incompatible  ') === 7 && !str_contains($out, 'skipped')
+		&& !str_contains($out, 'annotation.pdf') && !str_contains($out, 'form.pdf') && !str_contains($out, 'signature.pdf'),
+		'default text output only lists failed imports');
+	[$code, $out] = cli($app, 'fpdi', '-v', 'local');
+	check(!$code && str_contains($out, 'compatible  annotation.pdf'), 'verbose output includes compatible annotated files');
 	check(str_contains($byName['乐谱/fallback.pdf']['reason'], 'Page 2'), 'catch silent content loss on second page');
 	check(!file_exists("$dir/.pdfmgr"), 'preview creates no metadata or backups');
 	foreach ($before as $file => $digest) {
@@ -84,10 +99,22 @@ try {
 	}
 	check(report($app, $music)['total'] === 2, 'direct subdirectory keeps root-relative node filters');
 
-	$originals = ['乐谱/曲目 & (1).PDF' => hash_file('sha256', $compressed), '乐谱/fallback.pdf' => hash_file('sha256', $fallback)];
+	$originals = ['乐谱/曲目 & (1).PDF' => hash_file('sha256', $compressed), '乐谱/fallback.pdf' => hash_file('sha256', $fallback),
+		'form-streams.pdf' => hash_file('sha256', "$dir/form-streams.pdf"),
+		'annotation-streams.pdf' => hash_file('sha256', "$dir/annotation-streams.pdf")];
 	$done = report($app, '-x', 'local');
 	$results = array_column($done['files'], null, 'path');
-	check($done['converted'] === 2 && $done['skipped'] === 8 && !$done['failed'], 'convert only eligible incompatible PDFs');
+	check($done['converted'] === 4 && $done['compatible'] === 4 && $done['skipped'] === 3 && !$done['failed'],
+		'convert only eligible incompatible PDFs');
+	foreach (['form', 'annotation'] as $type) {
+		$row = $results["$type-streams.pdf"];
+		$marker = $type === 'form' ? '/AcroForm' : '/Annots';
+		check($results["$type.pdf"]['status'] === 'compatible' && $row['tool'] === 'qpdf'
+			&& str_contains(file_get_contents("$dir/$type-streams.pdf"), $marker), "normalize without losing $type markers");
+	}
+	foreach (['signature-streams.pdf', 'encrypted.pdf', 'corrupt.pdf'] as $file) {
+		check($results[$file]['status'] === 'skipped' && !isset($results[$file]['backup']), "preserve $file");
+	}
 	check($results['乐谱/曲目 & (1).PDF']['tool'] === 'qpdf', 'qpdf fixes compressed object streams');
 	check($results['乐谱/fallback.pdf']['tool'] === 'ghostscript', 'Ghostscript fallback after persistent FPDI failure');
 	foreach ($originals as $path => $digest) {
@@ -106,11 +133,34 @@ try {
 	}
 	check(hash_file('sha256', "$music/archive/excluded.pdf") === $originals['乐谱/曲目 & (1).PDF'], 'ignored PDF stays unchanged');
 	$again = report($app, 'local', '-x');
-	check($again['compatible'] === 3 && !$again['converted'] && $again['total'] === 11, 'second run is stable and skips backup tree');
+	check($again['compatible'] === 8 && !$again['converted'] && $again['total'] === 11, 'second run is stable and skips backup tree');
 	foreach ($again['files'] as $row) {
 		if ($row['status'] === 'compatible') {
 			check($row['pages'] === 2, 'reopened every output page in ' . $row['path']);
 		}
+	}
+
+	$warning = "WARNING: source.pdf: page 1 has shared identifier entries\n";
+	$summary = "qpdf: operation succeeded with warnings\n";
+	check(PdfInspection::accepted(3, $warning . $summary, true) && !PdfInspection::accepted(3, $warning . $summary, false),
+		'known linearization warnings only allowed for compression input');
+	check(!PdfInspection::accepted(3, $warning . "WARNING: source.pdf: file is damaged\n" . $summary, true)
+		&& !PdfInspection::accepted(2, $warning . $summary, true) && !PdfInspection::accepted(3, '', true),
+		'unknown or mixed diagnostics and hard errors cannot bypass inspection');
+	$recover = "$app/recover.pdf";
+	PdfFixtures::make($recover, 'missing-xref-entry');
+	$prior = hash_file('sha256', $recover);
+	$row = report($app, '-x', $recover)['files'][0];
+	check($row['tool'] === 'qpdf' && $row['pages'] === 2 && hash_file('sha256', $row['backup']) === $prior
+		&& report($app, $recover)['compatible'] === 1, 'repair a missing cross-reference self-entry and verify backup');
+	PdfFixtures::make("$app/signed.pdf", 'signed-form');
+	PdfFixtures::qpdf("$app/signed.pdf", "$app/signed-streams.pdf");
+	PdfFixtures::make("$app/annotated-fallback.pdf", 'annotated-fallback');
+	foreach (['signed-streams.pdf', 'annotated-fallback.pdf'] as $name) {
+		$prior = hash_file('sha256', "$app/$name");
+		$row = report($app, '-x', "$app/$name")['files'][0];
+		check($row['status'] === 'skipped' && hash_file('sha256', "$app/$name") === $prior,
+			"do not rewrite $name or send it to Ghostscript");
 	}
 
 	$standalone = "$app/standalone";

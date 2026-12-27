@@ -20,11 +20,12 @@ final class PdfTools
 	}
 
 	/** Inspect decoded dictionaries, including objects hidden inside compressed object streams. */
-	public function inspect(string $dir): array
+	public function inspect(string $dir, string $file = 'source.pdf', bool $normalize = false): array
 	{
+		$normalize = $normalize && $file === 'source.pdf';
 		[$code, $json, $error] = $this->run($dir, [$this->qpdf, '--json=2', '--json-stream-data=none',
-			'--json-key=qpdf', '--json-key=pages', '--json-key=encrypt', 'source.pdf']);
-		if ($code !== 0) {
+			'--json-key=qpdf', '--json-key=pages', '--json-key=encrypt', $file]);
+		if (!PdfInspection::accepted($code, $error, $normalize)) {
 			if (stripos($error, 'password') !== false || stripos($error, 'encrypted') !== false) {
 				return ['risk' => 'Encrypted or password-protected PDF.'];
 			}
@@ -33,45 +34,19 @@ final class PdfTools
 			}
 			return ['risk' => 'Damaged PDF or qpdf inspection failed.'];
 		}
-		$data = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
-		if (!isset($data['encrypt']['encrypted'], $data['qpdf'][1], $data['pages'])) {
-			throw new RuntimeException('Incomplete qpdf inspection.');
+		$info = PdfInspection::analyze(json_decode($json, true, 512, JSON_THROW_ON_ERROR));
+		if ($info['risk']) {
+			return $info;
 		}
-		$pages = count($data['pages']);
-		$risk = match (true) {
-			$data['encrypt']['encrypted'] => 'Encrypted PDF.',
-			!$pages => 'No pages.',
-			default => self::risk($data['qpdf'][1]),
-		};
-		return ['pages' => $pages, 'risk' => $risk];
+		[$check, , $diagnostics] = $this->run($dir, [$this->qpdf, '--check', $file]);
+		if (!PdfInspection::accepted($check, $diagnostics, $normalize)) {
+			$info['risk'] = 'Failed the qpdf integrity check.';
+		}
+		$info['warnings'] = $code === 3 || $check === 3;
+		return $info;
 	}
 
-	private static function risk(array $dictionary): ?string
-	{
-		if (isset($dictionary['/ByteRange']) || isset($dictionary['/DocMDP']) || isset($dictionary['/Perms'])
-			|| ($dictionary['/Type'] ?? '') === '/Sig' || ($dictionary['/FT'] ?? '') === '/Sig') {
-			return 'Digital signature or signature permissions.';
-		}
-		if (isset($dictionary['/AcroForm']) || isset($dictionary['/XFA']) || ($dictionary['/Subtype'] ?? '') === '/Widget') {
-			return 'Interactive form or signature.';
-		}
-		if (!empty($dictionary['/Annots']) || ($dictionary['/Type'] ?? '') === '/Annot') {
-			return 'Page annotations.';
-		}
-		foreach ($dictionary as $value) {
-			if (is_array($value) && ($reason = self::risk($value)) !== null) {
-				return $reason;
-			}
-		}
-		return null;
-	}
-
-	public function valid(string $dir, string $file): bool
-	{
-		return $this->run($dir, [$this->qpdf, '--check', $file])[0] === 0;
-	}
-
-	public function convert(string $dir, string $tool): string
+	public function convert(string $dir, string $tool, array $source, bool $normalize): string
 	{
 		$file = "$tool.pdf";
 		if ($tool === 'qpdf') {
@@ -84,9 +59,17 @@ final class PdfTools
 				'-sDEVICE=pdfwrite', '-dCompatibilityLevel=1.4', '-dAutoRotatePages=/None',
 				"-sOutputFile=$file", '-f', 'source.pdf'];
 		}
-		[$code] = $this->run($dir, $args);
-		if ($code !== 0 || !is_file("$dir/$file") || !$this->valid($dir, $file)) {
+		[$code, , $error] = $this->run($dir, $args);
+		if (!PdfInspection::accepted($code, $error, $normalize && $tool === 'qpdf') || !is_file("$dir/$file")) {
 			throw new RuntimeException('Conversion or structural verification failed.');
+		}
+		// Output inspection is always strict, even if the input had recoverable warnings.
+		$info = $this->inspect($dir, $file);
+		if ($info['risk']) {
+			throw new RuntimeException('Unsafe conversion result: ' . $info['risk']);
+		}
+		if ($info['pages'] !== $source['pages'] || $info['features'] !== $source['features']) {
+			throw new RuntimeException('Conversion changed the page count or form and annotation counts.');
 		}
 		return "$dir/$file";
 	}
@@ -119,7 +102,7 @@ final class PdfTools
 			} while (true);
 			rewind($out);
 			rewind($err);
-			return [$status['exitcode'], stream_get_contents($out), stream_get_contents($err, 4096)];
+			return [$status['exitcode'], stream_get_contents($out), stream_get_contents($err)];
 		} finally {
 			proc_close($process);
 			fclose($out);

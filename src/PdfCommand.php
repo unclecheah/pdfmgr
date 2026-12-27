@@ -39,7 +39,7 @@ final class PdfCommand
 			$status = $row['status'];
 			$results[$status]++;
 			$results['total']++;
-			if ($status !== 'compatible' || count($files) === 1 || isset($args->flags['-v'])) {
+			if ($status !== 'compatible' || isset($args->flags['-v'])) {
 				$line = "$status  $relative";
 				if (isset($row['pages'])) {
 					$line .= ' (' . $row['pages'] . ($row['pages'] === 1 ? ' page)' : ' pages)');
@@ -56,9 +56,12 @@ final class PdfCommand
 		if ($show && $files) {
 			fwrite(STDERR, PHP_EOL);
 		}
-		$lines[] = sprintf('%d PDFs: %d compatible, %d incompatible, %d skipped, %d converted, %d failed',
-			$results['total'], $results['compatible'], $results['incompatible'], $results['skipped'],
-			$results['converted'], $results['failed']);
+		$summary = sprintf('%d PDFs: %d compatible, %d incompatible',
+			$results['total'], $results['compatible'], $results['incompatible']);
+		if ($execute) {
+			$summary .= sprintf(', %d skipped, %d converted', $results['skipped'], $results['converted']);
+		}
+		$lines[] = $summary . sprintf(', %d failed', $results['failed']);
 		return [$results, implode(PHP_EOL, $lines)];
 	}
 }

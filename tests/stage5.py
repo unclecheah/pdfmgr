@@ -398,6 +398,17 @@ def exercise(app, folder, account, password, events, ports):
 	check(fresh(run("sync", "--cached", "pc", "web")) and not events, "previous cached history cannot reappear after reset")
 	for file in moved.glob("part-*"):
 		file.unlink()
+	# A new local peer has no history directory when the remote already has a generation.
+	new_peer = folder / "fresh"
+	new_peer.mkdir()
+	nodes["fresh"] = {"type": "local", "rootDir": str(new_peer)}
+	history = new_peer / ".pdfmgr/history"
+	run("sync", "fresh", "web")
+	check(not history.exists(), "preview leaves missing local history directory untouched")
+	run("sync", "-x", "fresh", "web")
+	saved = list(history.glob("*/web.sqlite"))
+	check(len(saved) == 1 and saved[0].read_bytes() == (meta / "history" / saved[0].parent.name / "fresh.sqlite").read_bytes(),
+		"first execution creates missing history parent and matching generation snapshots")
 	check(fresh(run("sync", "pc", "web")) and fresh(run("sync", "other", "web")),
 		"local and remote peers ignore their old histories")
 	run("sync", "-x", "pc", "web")

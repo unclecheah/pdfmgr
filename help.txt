@@ -96,12 +96,16 @@ FPDI
 	Specify a local or mounted SMB node, directory or PDF. Direct paths
 	work without config.json. Directory scans honor configured filters.
 	The default check imports every page, writes a test PDF in memory
-	and reopens it. Use -v to list compatible files too.
-	With -x, try qpdf first, then Ghostscript if needed. Each replacement
-	must pass structural, FPDI and page-count checks. Ghostscript can
-	change appearance. Check its results before syncing separately.
-	Encrypted, damaged, signed, annotated and form PDFs are skipped
-	when detected. Review the skipped and failed counts after each run.
+	and reopens it. Only failed imports and processing errors are listed.
+	Use -v to list compatible files too. Importable pages can lose form
+	fields, annotations or signatures in a combined PDF.
+	With -x, qpdf rewrites unsupported compression while preserving stream
+	data. Unsigned forms, annotations and recognized structural warnings
+	are eligible for this repair only. Signed and encrypted files are skipped.
+	Each replacement must pass clean qpdf checks, match page and feature
+	counts and import in FPDI. The original is backed up before replacement.
+	Ghostscript is a fallback for clean, noninteractive sources only.
+	It can change appearance. Review its output before syncing separately.
 	Conversion requires qpdf with JSON v2 support and PHP proc_open.
 	Examples    php pdfmgr.php fpdi shock
 	            php pdfmgr.php fpdi "C:\Music\Silent Night.pdf"
