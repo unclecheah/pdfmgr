@@ -33,7 +33,7 @@ This is the living map of the PHP CLI. It records agreed behavior, where the cod
 | [src/SyncNode.php](src/SyncNode.php) | Resolve endpoints and acquire live or cached snapshots | Active |
 | [src/PairHistory.php](src/PairHistory.php) | Shared per-path baseline on each node and in the offline cache | Active |
 | [src/SyncPlanner.php](src/SyncPlanner.php) | Compare both snapshots against the baseline | Active |
-| [src/RenameDetector.php](src/RenameDetector.php) | Match unique renames and identify ambiguous cases | Active |
+| [src/RenameDetector.php](src/RenameDetector.php) | Match file moves and renames by SHA-256 and check for ambiguity or independent edits | Active |
 | [src/SyncCommand.php](src/SyncCommand.php) | Coordinate locking, planning, execution and history updates | Active |
 | [src/SyncPath.php](src/SyncPath.php) | Validate paths and check live filesystem preconditions | Active |
 | [src/SyncExecutor.php](src/SyncExecutor.php) | Apply planned actions with destination backups | Active |
@@ -182,13 +182,18 @@ Each path is compared against its last successfully synchronized version. Both d
 
 `--cached` reads the local copies of both indexes and any cached pair history without connecting to either node. It requires both cached indexes, warns about stale data and rejects execution. A missing history entry uses the first-sync rules.
 
-Simple file renames are resolved before additions and deletions. A unique same-directory hash match can rename the destination even on first sync. A known prior change to that destination prevents automatic renaming. Duplicate content, suspected moves between folders, case-only names and file/directory collisions are flagged for manual review, including with `-fx`. Detection of edited renames is heuristic. The planner flags related filename stems in one directory when a previously synchronized path disappeared. A completely different name and contents can appear as an addition and deletion. Review the forced preview carefully.
+File moves and renames are resolved before additions and deletions. A source-only file and a destination-only file can match across folders, even on first sync or when the name also changed. The SHA-256 must be unique on each side. The preview reports `rename  old -> new`. Execution verifies both hashes and both missing paths before moving the destination file in place. Directory creation precedes the move. Only forced sync removes obsolete empty directories.
+
+Duplicate matches, case-only names and file/directory collisions require manual review even with `-fx`. If history links a moved source to an independently edited destination, ordinary sync skips both paths. Forced sync copies the source to the new path before backing up and deleting the edited file. Detection of edited renames without a matching hash is heuristic. The planner flags related filename stems in one directory when a previously synchronized path disappeared. A completely different name and contents can appear as an addition and deletion. Review the forced preview carefully.
 
 Use one force flag, `-f`. It overrides a hostname warning, favors the source in conflicts and includes destination-only deletions. Only `-x` applies the plan. For example, `sync -f router surface9` previews every forced action, including deletions, while `sync -fx router surface9` executes them. Force never bypasses backups or treats an incomplete source scan as evidence of deletion.
 
 | Condition | Ordinary execution (`-x`) | Forced execution (`-fx`) |
 | --- | --- | --- |
 | Same path and hash | Skip regardless of timestamps | Skip |
+| Unique move or rename by source | Move in place | Move in place |
+| Unique move or rename by destination | Warn and skip | Restore the source path |
+| Source moved, destination independently edited | Warn and skip | Copy first, then back up and delete old file |
 | New source file | Copy to destination | Copy to destination |
 | Only source content changed | Back up and replace destination | Back up and replace destination |
 | Only destination content changed | Report and keep destination | Back up and replace destination |
@@ -209,7 +214,18 @@ On first sync without shared history, compare timestamps for differing content. 
 
 ### Sync verification
 
-All 58 Stage 4 checks passed with the 115 checks from earlier stages. The suite interrupts a transfer after 1 MiB and resumes it in another CLI process. It also covers bad partial data, retry exhaustion boundaries, reverse direction, offline comparison, blocked backups, stale destination hashes, corrupt source indexes and divergent histories.
+The Stage 4 suite interrupts a transfer after 1 MiB and resumes it in another CLI process. It also covers bad partial data, retry exhaustion boundaries, reverse direction, offline comparison, blocked backups, stale destination hashes, corrupt source indexes and divergent histories.
+
+All 284 regression checks passed after the move changes (41, 39, 65, 70 and 69 by stage). Temporary local and loopback remote tests covered moves with new names and folders, duplicate matches, reverse sync, independent edits, verified backups and keeping the edited destination when the new copy fails verification.
+
+The live `sync shock router` preview replaced eight previous move warnings with four planned renames on `router`. It reported 3,508 unchanged entries, zero copies, replacements, deletions, directory changes, warnings or conflicts. The preview refreshed both indexes and applied no actions.
+
+| File | Current folder on router | Planned folder on router |
+| --- | --- | --- |
+| `Mary's Boy Child --.pdf` | `music/archive/` | `music/scores/Hymns/` |
+| `Mary's Boy Child.pdf` | `music/archive/` | `music/scores/Hymns/` |
+| `Mary's Boy Child [J14].pdf` | `music/scores/Hymns/` | `music/archive/` |
+| `Silent Night Holy Night [J21].pdf` | `music/scores/Hymns/` | `music/archive/` |
 
 A separate Windows run copied 5,000 small files across 50 directories on local disk. Both the reverse execution and a cached comparison matched all 5,050 entries with no further file transfers. Windows junction checks covered in-root, outside-root, metadata and cyclic links.
 

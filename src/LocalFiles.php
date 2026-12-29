@@ -69,11 +69,8 @@ final class LocalFiles
 				}
 				break;
 			case 'rename':
-				if (dirname($step['from']) !== dirname($path)) {
-					throw new RuntimeException('Manual review required for a folder move.');
-				}
 				$current = $this->writer->verify($step['from'], $expected);
-				$next = $this->writer->resolve($path);
+				$next = $this->writer->resolve($path, true);
 				$this->writer->requireAbsent($path);
 				if (!@rename($current, $next)) {
 					throw new RuntimeException('Cannot rename the destination file.');

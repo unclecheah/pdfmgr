@@ -27,10 +27,9 @@ final class SyncPlanner
 			}
 		}
 		$this->blockChildren($paths, $blocked);
-		$renames = RenameDetector::detect($source, $destination, $base, $blocked);
-		$this->blockChildren($paths, $blocked);
+		[$renames, $afterCopy] = RenameDetector::detect($source, $destination, $base, $blocked, $this->force);
 		$oldNames = array_flip($renames);
-		$plan = $removeDirs = [];
+		$plan = $removeEdited = $removeDirs = [];
 		foreach ($paths as $row) {
 			$path = $row['path'];
 			$s = $source[$path] ?? null;
@@ -40,6 +39,9 @@ final class SyncPlanner
 			} elseif (isset($renames[$path])) {
 				$action = ['action' => 'rename', 'from' => $renames[$path]];
 			} elseif (isset($oldNames[$path])) {
+				continue;
+			} elseif (isset($afterCopy[$path])) {
+				$removeEdited[] = ['action' => 'delete', 'path' => $path, 'afterCopy' => $afterCopy[$path]];
 				continue;
 			} elseif ($row['type'] === 'directory') {
 				if (!$s && $this->force) {
@@ -52,7 +54,7 @@ final class SyncPlanner
 			}
 			$plan[] = $action + ['path' => $path];
 		}
-		return array_merge($plan, array_reverse($removeDirs));
+		return array_merge($plan, $removeEdited, array_reverse($removeDirs));
 	}
 
 	private function blockChildren(array $paths, array &$blocked): void

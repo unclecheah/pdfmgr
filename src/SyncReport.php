@@ -100,6 +100,9 @@ final class SyncReport
 			$actions[] = $step;
 			$prefix = $execute && !$skip ? $step['result'] . ' ' : '';
 			$line = $prefix . $action . '  ' . (isset($step['from']) ? $step['from'] . ' -> ' : '') . $step['path'];
+			if (isset($step['afterCopy']) && !$execute) {
+				$line .= '  after copying ' . $step['afterCopy'];
+			}
 			if (isset($step['reason'])) {
 				$line .= '  ' . $step['reason'];
 			}

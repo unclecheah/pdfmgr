@@ -12,6 +12,7 @@ foreach (['CollectionScanner', 'IndexStore', 'ResumableTransfer', 'SyncPath'] as
 function syncResult(string $app, string ...$args): array
 {
 	[$code, $out, $err] = cli($app, 'sync', '--json', ...$args);
+	clearstatcache(true);
 	if ($code || $err !== '') {
 		throw new RuntimeException(implode(' ', $args) . " failed: $out $err");
 	}
@@ -126,22 +127,83 @@ try {
 	syncResult($app, '-fx', 'a', 'b');
 	check(!is_dir("$b/music/empty"), 'forced removal of empty directory');
 
+	mkdir("$b/archive");
+	mkdir("$a/music/scores");
+	$old = "archive/Mary's Boy Child --.pdf";
+	$new = "music/scores/Mary's Boy Child --.pdf";
+	file_put_contents("$b/$old", 'unique score');
+	file_put_contents("$a/$new", 'unique score');
+	$preview = syncResult($app, 'a', 'b');
+	check($preview['paths'][$new]['from'] === $old && $preview['counts']['rename'] === 1
+		&& !$preview['counts']['copy'] && !$preview['counts']['delete'] && is_file("$b/$old") && !is_dir("$b/music/scores"),
+		'preview a cross-directory move without history or changes');
+	$move = syncResult($app, '-x', 'a', 'b');
+	check($move['counts']['rename'] === 1 && !$move['bytes'] && !is_file("$b/$old") && is_dir("$b/archive")
+		&& file_get_contents("$b/$new") === 'unique score', 'ordinary move creates new parent and leaves empty directory');
+	check(syncResult($app, '--cached', 'a', 'b')['counts']['rename'] === 0 && isset(indexRows($ha)[$new]),
+		'move refreshes indexes and history');
+	rename("$b/$new", "$b/$old");
+	$reverseMove = syncResult($app, '-x', 'a', 'b');
+	check($reverseMove['counts']['warning'] === 2 && is_file("$b/$old") && !is_file("$b/$new"),
+		'ordinary execution protects an independent destination move');
+	$restore = syncResult($app, '-fx', 'a', 'b');
+	check($restore['counts']['rename'] === 1 && !$restore['bytes'] && is_file("$b/$new") && !is_dir("$b/archive"),
+		'force restores source location before removing obsolete directory');
+	rename("$a/$new", "$a/乐谱.pdf");
+	rmdir("$a/music/scores");
+	$move = syncResult($app, '-fx', 'a', 'b');
+	check($move['paths']['乐谱.pdf']['from'] === $new && !$move['bytes'] && !is_dir("$b/music/scores")
+		&& file_get_contents("$b/乐谱.pdf") === 'unique score', 'move to root and change filename without transfer');
+	check(!isset(indexRows($ha)[$new]) && isset(indexRows($ha)['乐谱.pdf']) && syncResult($app, '-x', 'b', 'a')['applied'] === 0,
+		'new baseline replaces the old path and reverse execution is idempotent');
+
+	file_put_contents("$a/edited.txt", 'original');
+	syncResult($app, '-x', 'a', 'b');
+	rename("$a/edited.txt", "$a/music/different.txt");
+	file_put_contents("$b/edited.txt", 'destination edit');
+	$edited = syncResult($app, '-x', 'a', 'b');
+	check($edited['counts']['warning'] === 2 && !is_file("$b/music/different.txt") && is_file("$b/edited.txt"),
+		'baseline identifies an independently edited file despite change of folder and name');
+	copy("$a/music/different.txt", "$a/music/another.txt");
+	$ambiguous = syncResult($app, '-fx', 'a', 'b');
+	check($ambiguous['counts']['warning'] === 3 && !$ambiguous['applied'] && is_file("$b/edited.txt"),
+		'duplicate matches against the last shared hash cannot force removal of an edited file');
+	unlink("$a/music/another.txt");
+	$forced = syncResult($app, '-f', 'a', 'b');
+	check($forced['paths']['edited.txt']['afterCopy'] === 'music/different.txt' && $forced['counts']['copy'] === 1
+		&& $forced['counts']['delete'] === 1, 'forced preview links deletion to a successful copy');
+	$mtime = filemtime("$a/music/different.txt");
+	file_put_contents("$a/music/different.txt", 'tampered');
+	touch("$a/music/different.txt", $mtime);
+	[$code, $out] = cli($app, 'sync', '-fx', '--json', 'a', 'b');
+	$failed = array_column(json_decode($out, true, 512, JSON_THROW_ON_ERROR)['actions'], null, 'path');
+	check($code === 1 && $failed['edited.txt']['result'] === 'skipped' && file_get_contents("$b/edited.txt") === 'destination edit',
+		'keep edited destination when moved source fails verification');
+	file_put_contents("$a/music/different.txt", 'original');
+	$resolved = syncResult($app, '-fx', 'a', 'b');
+	check(file_get_contents("$b/music/different.txt") === 'original' && !is_file("$b/edited.txt")
+		&& file_get_contents($resolved['paths']['edited.txt']['backup']) === 'destination edit',
+		'force publishes the moved source and backs up the independent destination edit');
+
 	file_put_contents("$a/duplicate1", 'dup');
 	file_put_contents("$a/duplicate2", 'dup');
 	file_put_contents("$a/Case.txt", 'case');
 	file_put_contents("$a/move.txt", 'move');
 	file_put_contents("$a/song.txt", 'song');
 	syncResult($app, '-x', 'a', 'b');
-	rename("$a/duplicate1", "$a/duplicate3");
+	rename("$a/duplicate1", "$a/music/duplicate3");
 	rename("$a/Case.txt", "$a/case.txt");
 	rename("$a/move.txt", "$a/music/move.txt");
 	rename("$a/song.txt", "$a/song-edited.txt");
 	file_put_contents("$a/song-edited.txt", 'edited song content');
 	$manual = syncResult($app, '-fx', 'a', 'b');
-	foreach (['duplicate1','Case.txt','move.txt','song.txt'] as $name) {
+	foreach (['duplicate1','Case.txt','song.txt'] as $name) {
 		check($manual['paths'][$name]['action'] === 'warning' && is_file("$b/$name"), "protect ambiguous rename $name");
 	}
-	check($manual['applied'] === 0, 'manual paths remain protected on force');
+	check($manual['paths']['music/duplicate3']['action'] === 'warning' && !is_file("$b/music/duplicate3"),
+		'forced execution skips both sides of ambiguous cross-folder move');
+	check($manual['applied'] === 1 && $manual['paths']['music/move.txt']['from'] === 'move.txt'
+		&& !is_file("$b/move.txt") && is_file("$b/music/move.txt"), 'only the unambiguous move executes on force');
 	mkdir("$a/collision");
 	file_put_contents("$a/collision/inside.txt", 'inside');
 	file_put_contents("$b/collision", 'existing');

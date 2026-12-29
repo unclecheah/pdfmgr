@@ -71,8 +71,12 @@ Sync
 	Supply two local, mounted SMB, FTP or FTPS nodes. Reverse to sync back.
 	Live runs refresh both indexes, initializing missing ones. A preview
 	can write metadata but leaves collection files and sync history alone.
-	Review the plan before executing. A simple rename is included in
-	ordinary sync. Ambiguous names and path conflicts need manual review.
+	Review the plan before executing. A rename can move a file between
+	folders and change its name without transferring the file again.
+	The hash must be unique on both nodes. Ambiguous matches need manual
+	review even with -fx. If the source moved and the destination was
+	edited, -x skips both paths. With -fx, the new copy must succeed
+	before the old file is backed up and deleted.
 	-x       Apply ordinary changes. Keep destination-only files and
 	         skip conflicts.
 	-f       Preview forced changes. Override hostname warnings, favor

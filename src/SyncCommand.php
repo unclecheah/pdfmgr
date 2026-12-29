@@ -70,6 +70,10 @@ final class SyncCommand
 					if (in_array($step['action'], ['warning', 'conflict', 'keep'], true)) {
 						continue;
 					}
+					if (isset($step['afterCopy']) && !isset($changed[$step['afterCopy']])) {
+						$step += ['result' => 'skipped', 'reason' => 'The moved file was not copied successfully.'];
+						continue;
+					}
 					try {
 						$step += $executor->apply($step, $source, $destination, $report->progress());
 						if ($step['result'] === 'applied') {
