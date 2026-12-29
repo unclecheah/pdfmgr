@@ -184,7 +184,9 @@ Each path is compared against its last successfully synchronized version. Both d
 
 File moves and renames are resolved before additions and deletions. A source-only file and a destination-only file can match across folders, even on first sync or when the name also changed. The SHA-256 must be unique on each side. The preview reports `rename  old -> new`. Execution verifies both hashes and both missing paths before moving the destination file in place. Directory creation precedes the move. Only forced sync removes obsolete empty directories.
 
-Duplicate matches, case-only names and file/directory collisions require manual review even with `-fx`. If history links a moved source to an independently edited destination, ordinary sync skips both paths. Forced sync copies the source to the new path before backing up and deleting the edited file. Detection of edited renames without a matching hash is heuristic. The planner flags related filename stems in one directory when a previously synchronized path disappeared. A completely different name and contents can appear as an addition and deletion. Review the forced preview carefully.
+Duplicate matches, case-only names and file/directory collisions require manual review even with `-fx`. If history links a moved source to an independently edited destination, ordinary sync skips both paths. Forced sync copies the source to the new path before backing up and deleting the edited file.
+
+For possible renames with edits, look for a previously synchronized file missing from the source and a new source file in the same directory. With different hashes, one filename stem must be a prefix of the other. Both paths must have exactly one candidate. Ordinary sync warns and skips the pair. Forced sync shows a copy and a dependent deletion (`afterCopy` in JSON). Only a successful verified copy permits backup and removal of the old file. Multiple candidates in either direction remain warnings even with force. A completely different name and contents can appear as an independent addition and deletion. Review the forced preview carefully.
 
 Use one force flag, `-f`. It overrides a hostname warning, favors the source in conflicts and includes destination-only deletions. Only `-x` applies the plan. For example, `sync -f router surface9` previews every forced action, including deletions, while `sync -fx router surface9` executes them. Force never bypasses backups or treats an incomplete source scan as evidence of deletion.
 
@@ -194,6 +196,7 @@ Use one force flag, `-f`. It overrides a hostname warning, favors the source in 
 | Unique move or rename by source | Move in place | Move in place |
 | Unique move or rename by destination | Warn and skip | Restore the source path |
 | Source moved, destination independently edited | Warn and skip | Copy first, then back up and delete old file |
+| One-to-one possible rename with edits | Warn and skip | Copy first, then back up and delete old file |
 | New source file | Copy to destination | Copy to destination |
 | Only source content changed | Back up and replace destination | Back up and replace destination |
 | Only destination content changed | Report and keep destination | Back up and replace destination |
@@ -350,6 +353,22 @@ The conflict is `music/scores/Hymns/Have yourself a merry little xmas.txt`. The 
 The first execution on a local peer without `.pdfmgr/history/` failed while preparing its nested history directory, before collection changes. The regression test starts with an empty local peer and a remote root that has already changed.
 
 [PairHistory.php](src/PairHistory.php) now creates and validates the parent directory before the generation subdirectory, both during preflight and when saving. Previews leave missing peer history directories untouched. The isolated test reproduced the error before the fix and confirmed matching history files afterward. All 242 checks passed. No live sync was run for this fix.
+
+## Edited renames and web replacement check
+
+The failed replacement of `music/scores/Hymns/O God Beyond All Praising --.pdf` reported FTP 451 and cURL 18. The HTTPS helper confirmed the original 56,888-byte file still matched its indexed SHA-256 and reported zero staged bytes for the 60,666-byte replacement. The local replacement also matched its index.
+
+On the same FTPS endpoint, random files in a temporary private `testWeb` folder reproduced the failure. With automatic TLS, a 1,590,760-byte upload succeeded and both 60,666-byte uploads failed, leaving 16,384 and zero bytes respectively. With TLS 1.2 all three sizes and SHA-256 hashes matched on read-back. The test folder and its contents were removed. In private `config.json`, `web` now uses `ftpsTlsVersion: "1.2"` as does `testWeb`. Certificate verification remains enabled. The actual replacement awaits execution.
+
+Both live previews reported 3,279 unchanged entries. Ordinary `sync shock web` proposed one replacement and warned on the four paths in the two edited pairs. Forced `sync -f shock web` proposed the following actions in `music/scores/Hymns/` with zero conflicts or warnings. Neither preview executed any file changes.
+
+| Copy or replace | Remove only after verified copy and backup |
+| --- | --- |
+| Copy `Mary's Boy Child.pdf` | `Mary's Boy Child [J14].pdf` |
+| Copy `Once In Royal David's City.pdf` | `Once In Royal David's City [J18].pdf` |
+| Replace `O God Beyond All Praising --.pdf` after backup | None |
+
+All 296 regression checks passed (41, 39, 65, 79 and 72 by stage). Tests cover one-to-many and many-to-one matches, backup contents, repeat runs, and an isolated FTPS server rejecting all four upload attempts with 451. The old file remained intact until the retry succeeded.
 
 ## Open decisions and checks
 

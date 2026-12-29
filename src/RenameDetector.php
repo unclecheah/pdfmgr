@@ -52,24 +52,48 @@ final class RenameDetector
 			}
 		}
 
-		// An edited rename has no matching hash. Flag related stems in the same folder.
+		$afterCopy += self::editedPairs(
+			array_diff_key($unmatched, $afterCopy, $blocked),
+			array_diff_key($source, $destination, $base, $renames, array_flip($afterCopy), $blocked),
+			$blocked, $force
+		);
+		return [$renames, $afterCopy];
+	}
+
+	/** Inspect all related names before pairing so neither end can be claimed twice. */
+	private static function editedPairs(array $old, array $new, array &$blocked, bool $force): array
+	{
 		$candidates = [];
-		foreach (array_diff_key($source, $destination, $base, $renames, array_flip($afterCopy), $blocked) as $entry) {
+		foreach ($new as $entry) {
 			if ($entry['type'] === 'file') {
-				$candidates[dirname($entry['path'])][] = $entry['path'];
+				$path = $entry['path'];
+				$candidates[dirname($path)][] = [$path, strtolower(pathinfo($path, PATHINFO_FILENAME))];
 			}
 		}
-		foreach (array_diff_key($unmatched, $afterCopy, $blocked) as $entry) {
+		$matches = $counts = [];
+		foreach ($old as $entry) {
 			$from = $entry['path'];
-			foreach ($candidates[dirname($from)] ?? [] as $to) {
-				$a = strtolower(pathinfo($from, PATHINFO_FILENAME));
-				$b = strtolower(pathinfo($to, PATHINFO_FILENAME));
+			$a = strtolower(pathinfo($from, PATHINFO_FILENAME));
+			foreach ($candidates[dirname($from)] ?? [] as [$to, $b]) {
 				if ($a !== '' && $b !== '' && (str_starts_with($a, $b) || str_starts_with($b, $a))) {
-					$blocked[$from] = $blocked[$to] = 'Possible rename with edits';
+					$matches[$from][] = $to;
+					$counts[$to] = ($counts[$to] ?? 0) + 1;
 				}
 			}
 		}
-		return [$renames, $afterCopy];
+		$afterCopy = [];
+		foreach ($matches as $from => $targets) {
+			foreach ($targets as $to) {
+				if (count($targets) > 1 || $counts[$to] > 1) {
+					$blocked[$from] = $blocked[$to] = 'Ambiguous rename with edits';
+				} elseif (!$force) {
+					$blocked[$from] = $blocked[$to] = 'Possible rename with edits';
+				} else {
+					$afterCopy[$from] = $to;
+				}
+			}
+		}
+		return $afterCopy;
 	}
 
 	private static function byHash(array $entries): array

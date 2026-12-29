@@ -74,9 +74,10 @@ Sync
 	Review the plan before executing. A rename can move a file between
 	folders and change its name without transferring the file again.
 	The hash must be unique on both nodes. Ambiguous matches need manual
-	review even with -fx. If the source moved and the destination was
-	edited, -x skips both paths. With -fx, the new copy must succeed
-	before the old file is backed up and deleted.
+	review even with -fx. For an edited destination after a source move
+	or a possible rename with edits, -x skips both paths. With -fx, a
+	one-to-one match requires a verified new copy before the old file
+	is backed up and deleted. Review each linked deletion with -f.
 	-x       Apply ordinary changes. Keep destination-only files and
 	         skip conflicts.
 	-f       Preview forced changes. Override hostname warnings, favor

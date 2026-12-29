@@ -74,6 +74,10 @@ def services(folder, account, password, events):
 		fault = None
 
 		def ftp_STOR(self, file, mode="w"):
+			if faults and faults[0] == "reject-part" and Path(file).suffix == ".part":
+				faults.pop(0)
+				self.respond("451 Transfer aborted")
+				return
 			if faults and faults[0] != "rename" and Path(file).name.startswith("pdfmgr-web.php."):
 				self.fault = faults.pop(0)
 			return super().ftp_STOR(file, mode)
@@ -266,6 +270,25 @@ def exercise(app, folder, account, password, events, ports):
 	report = run("sync", "-x", "web", "pc")
 	check(report["counts"]["rename"] == 1 and not report["bytes"] and not (local / "empty/moved.bin").exists()
 		and (local / "renamed.bin").read_bytes() == updated, "remote source verifies move back to local root")
+	old, new = "Hymn [J14].pdf", "Hymn.pdf"
+	(local / old).write_bytes(b"old version")
+	run("sync", "-x", "pc", "web")
+	(local / old).unlink()
+	(local / new).write_bytes(b"edited version")
+	preview = run("sync", "-f", "pc", "web")
+	check(preview["counts"]["copy"] == preview["counts"]["delete"] == 1 and preview["actions"][-1]["afterCopy"] == new
+		and (web / old).is_file() and not (web / new).exists(), "forced remote preview links edited rename without making changes")
+	faults.extend(["reject-part"] * 4)
+	failed = run("sync", "-fx", "pc", "web", fail=True)
+	check(not faults and failed["failed"] == 1 and "451" in failed["actions"][0]["reason"]
+		and failed["actions"][-1]["result"] == "skipped" and (web / old).read_bytes() == b"old version"
+		and not (web / new).exists(), "failed FTPS upload leaves the old remote file intact")
+	report = run("sync", "-fx", "pc", "web")
+	check(report["applied"] == 2 and not (web / old).exists() and (web / new).read_bytes() == b"edited version"
+		and (account / report["actions"][-1]["backup"]).read_bytes() == b"old version",
+		"retry publishes edited rename and preserves remote backup")
+	(local / new).unlink()
+	run("sync", "-fx", "pc", "web")
 	events.clear()
 	report = run("sync", "-x", "web", "other")
 	check((other / "renamed.bin").read_bytes() == updated and report["bytes"] == len(updated), "FTPS to FTP relay")

@@ -190,20 +190,43 @@ try {
 	file_put_contents("$a/Case.txt", 'case');
 	file_put_contents("$a/move.txt", 'move');
 	file_put_contents("$a/song.txt", 'song');
+	file_put_contents("$a/title.txt", 'title');
+	file_put_contents("$a/other-a.txt", 'other-a');
+	file_put_contents("$a/other-b.txt", 'other-b');
 	syncResult($app, '-x', 'a', 'b');
 	rename("$a/duplicate1", "$a/music/duplicate3");
 	rename("$a/Case.txt", "$a/case.txt");
 	rename("$a/move.txt", "$a/music/move.txt");
 	rename("$a/song.txt", "$a/song-edited.txt");
 	file_put_contents("$a/song-edited.txt", 'edited song content');
+	unlink("$a/title.txt");
+	file_put_contents("$a/title-a.txt", 'new title a');
+	file_put_contents("$a/title-b.txt", 'new title b');
+	unlink("$a/other-a.txt");
+	unlink("$a/other-b.txt");
+	file_put_contents("$a/other.txt", 'new other');
+	$ordinary = syncResult($app, '-x', 'a', 'b');
+	check($ordinary['paths']['song.txt']['action'] === 'warning' && $ordinary['paths']['song-edited.txt']['action'] === 'warning'
+		&& is_file("$b/song.txt") && !is_file("$b/song-edited.txt"), 'ordinary sync leaves edited rename untouched');
+	check($ordinary['applied'] === 1 && $ordinary['paths']['music/move.txt']['from'] === 'move.txt'
+		&& !is_file("$b/move.txt") && is_file("$b/music/move.txt"), 'ordinary sync still applies unambiguous move');
+	$preview = syncResult($app, '-f', 'a', 'b');
+	check($preview['paths']['song.txt']['afterCopy'] === 'song-edited.txt' && $preview['counts']['delete'] === 1
+		&& $preview['counts']['copy'] === 1 && is_file("$b/song.txt") && !is_file("$b/song-edited.txt"),
+		'one-to-one edited rename preview pairs copy with deletion and leaves files alone');
 	$manual = syncResult($app, '-fx', 'a', 'b');
-	foreach (['duplicate1','Case.txt','song.txt'] as $name) {
+	foreach (['duplicate1','Case.txt','title.txt','other-a.txt','other-b.txt'] as $name) {
 		check($manual['paths'][$name]['action'] === 'warning' && is_file("$b/$name"), "protect ambiguous rename $name");
+	}
+	foreach (['title-a.txt','title-b.txt','other.txt'] as $name) {
+		check($manual['paths'][$name]['action'] === 'warning' && !is_file("$b/$name"), "protect ambiguous target $name");
 	}
 	check($manual['paths']['music/duplicate3']['action'] === 'warning' && !is_file("$b/music/duplicate3"),
 		'forced execution skips both sides of ambiguous cross-folder move');
-	check($manual['applied'] === 1 && $manual['paths']['music/move.txt']['from'] === 'move.txt'
-		&& !is_file("$b/move.txt") && is_file("$b/music/move.txt"), 'only the unambiguous move executes on force');
+	check($manual['applied'] === 2 && !is_file("$b/song.txt") && file_get_contents("$b/song-edited.txt") === 'edited song content'
+		&& file_get_contents($manual['paths']['song.txt']['backup']) === 'song', 'force copies edited rename and backs up old contents');
+	check(!isset(indexRows($ha)['song.txt']) && isset(indexRows($ha)['song-edited.txt'])
+		&& syncResult($app, '-fx', 'a', 'b')['applied'] === 0, 'edited rename updates history and is idempotent');
 	mkdir("$a/collision");
 	file_put_contents("$a/collision/inside.txt", 'inside');
 	file_put_contents("$b/collision", 'existing');
